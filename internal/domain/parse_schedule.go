@@ -3,6 +3,8 @@ package domain
 import (
 	"strings"
 	"time"
+
+	"github.com/netresearch/go-cron"
 )
 
 type ScheduleInput struct {
@@ -24,9 +26,9 @@ func ParseSchedule(in ScheduleInput, t time.Time) (Schedule, error) {
 	if in.Kind == "interval" {
 		return parseInterval(text, t)
 	}
-	// if in.Kind == "cron" {
-	// 	return parseCron()
-	// }
+	if in.Kind == "cron" {
+		return parseCron(text, in.Timezone, t)
+	}
 
 	return nil, invalid("schedule.kind", ErrUnknownScheduleKind)
 }
@@ -58,4 +60,32 @@ func parseInterval(text string, t time.Time) (Schedule, error) {
 
 	anchor := t.UTC().Truncate(time.Minute)
 	return IntervalSchedule{Every: every, Anchor: anchor}, nil
+}
+
+func parseCron(text, zone string, t time.Time) (Schedule, error) {
+	if zone == "" {
+		zone = "UTC"
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return nil, invalid("timezone", ErrUnknownTimezone)
+	}
+
+	// The zone must come only from the Timezone field, not from inside the expression.
+	// "@every 5m" is what the interval type is for.
+	if strings.HasPrefix(text, "TZ=") || strings.HasPrefix(text, "CRON_TZ=") || strings.HasPrefix(text, "@every") {
+		return nil, invalid("schedule.expr", ErrInvalidCronExpr)
+	}
+
+	spec, err := cron.ParseStandard(text)
+	if err != nil {
+		return nil, invalid("schedule.expr", ErrInvalidCronExpr)
+	}
+
+	s := CronSchedule{Expr: text, Loc: loc, Spec: spec}
+	if _, ok := s.Next(t); !ok {
+		return nil, invalid("schedule.expr", ErrScheduleNeverFires)
+	}
+
+	return s, nil
 }

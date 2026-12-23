@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"time"
+
+	cron "github.com/netresearch/go-cron"
+)
 
 type Schedule interface {
 	Next(after time.Time) (next time.Time, ok bool)
@@ -10,10 +14,15 @@ type Schedule interface {
 type CronSchedule struct {
 	Expr string
 	Loc  *time.Location
+	Spec cron.Schedule
 }
 
 func (s CronSchedule) Next(after time.Time) (time.Time, bool) {
-	panic("TODO")
+	next := s.Spec.Next(after.In(s.Loc))
+	if next.IsZero() {
+		return time.Time{}, false
+	}
+	return next.UTC(), true
 }
 
 // interval schedule repeat after given Every
@@ -22,6 +31,7 @@ type IntervalSchedule struct {
 	Anchor time.Time
 }
 
+// starting from anchor "a". moving with a, 2*a, 3*a, 4*a...
 func (s IntervalSchedule) Next(after time.Time) (time.Time, bool) {
 	if after.Before(s.Anchor) {
 		return s.Anchor, true
