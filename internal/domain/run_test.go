@@ -22,12 +22,12 @@ func TestRunTransition(t *testing.T) {
 		{RunQueued, RunSkipped, true},
 
 		{RunRunning, RunFailed, true},
-		{RunRunning, RunSucceded, true},
+		{RunRunning, RunSucceeded, true},
 		{RunRunning, RunRetrying, true},
 
 		// not allowed ones
 		{RunScheduled, RunRunning, false},
-		{RunSucceded, RunRunning, false},
+		{RunSucceeded, RunRunning, false},
 		{RunFailed, RunRetrying, false},
 		{RunRetrying, RunRunning, false},
 	}

@@ -92,3 +92,30 @@ func TestParseCronErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestParseInterval(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 7, 30, 0, time.UTC)
+
+	s, err := ParseSchedule(ScheduleInput{Kind: "interval", Expr: "15m"}, now)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := time.Date(2026, 12, 22, 10, 22, 0, 0, time.UTC)
+	if got, ok := s.Next(now); !ok || !got.Equal(want) {
+		t.Errorf("got (%v, %v), want (%v, true)", got, ok, want)
+	}
+
+	if _, err := ParseSchedule(ScheduleInput{Kind: "interval", Expr: "soon"}, now); !errors.Is(err, ErrInvalidInterval) {
+		t.Errorf("got error %v, want %v", err, ErrInvalidInterval)
+	}
+	if _, err := ParseSchedule(ScheduleInput{Kind: "interval", Expr: "30s"}, now); !errors.Is(err, ErrIntervalTooShort) {
+		t.Errorf("got error %v, want %v", err, ErrIntervalTooShort)
+	}
+}
+
+func TestOneTimeNeverFiresAgain(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, ok := (OneTimeSchedule{At: at}).Next(at); ok {
+		t.Error("one-time schedule fired twice")
+	}
+}

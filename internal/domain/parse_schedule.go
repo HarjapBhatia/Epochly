@@ -8,7 +8,7 @@ import (
 )
 
 type ScheduleInput struct {
-	Kind     string // cron | interval | onetime
+	Kind     string // cron | interval | once
 	Expr     string // 0 0 * * *  for cron / interval
 	Timezone string // UTC (used by cron only)
 }

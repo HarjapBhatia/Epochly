@@ -1,0 +1,6 @@
+.env
+bin/
+tmp/
+*.out
+coverage.*
+target-log.jsonl

@@ -12,7 +12,7 @@ const (
 	RunQueued    RunStatus = "QUEUED"
 	RunSkipped   RunStatus = "SKIPPED"
 	RunRunning   RunStatus = "RUNNING"
-	RunSucceded  RunStatus = "SUCCEEDED"
+	RunSucceeded RunStatus = "SUCCEEDED"
 	RunRetrying  RunStatus = "RETRYING"
 	RunFailed    RunStatus = "FAILED"
 )
@@ -21,7 +21,7 @@ const (
 var allowedTransitions = map[RunStatus][]RunStatus{
 	RunScheduled: {RunQueued, RunSkipped},
 	RunQueued:    {RunRunning, RunSkipped},
-	RunRunning:   {RunSucceded, RunRetrying, RunFailed},
+	RunRunning:   {RunSucceeded, RunRetrying, RunFailed},
 	RunRetrying:  {RunQueued},
 }
 
