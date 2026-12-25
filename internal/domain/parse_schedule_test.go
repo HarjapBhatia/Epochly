@@ -67,8 +67,7 @@ func TestIntervalNext(t *testing.T) {
 	}
 }
 
-
-func TestParseCronErrors(t *testing.T){
+func TestParseCronErrors(t *testing.T) {
 	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 
 	cases := []struct {

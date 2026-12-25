@@ -1,1 +1,57 @@
 package domain
+
+import (
+	"testing"
+	"errors"
+)
+
+func TestRunTransition(t *testing.T) {
+	cases := []struct {
+		from    RunStatus
+		to      RunStatus
+		allowed bool
+	}{
+		// total combinations 49 (all allowed + some not allowed)
+		// allowed ones (only 8 possible ones)
+		{RunScheduled, RunSkipped, true},
+		{RunScheduled, RunQueued, true},
+
+		{RunRetrying, RunQueued, true},
+
+		{RunQueued, RunRunning, true},
+		{RunQueued, RunSkipped, true},
+
+		{RunRunning, RunFailed, true},
+		{RunRunning, RunSucceded, true},
+		{RunRunning, RunRetrying, true},
+
+		// not allowed ones
+		{RunScheduled, RunRunning, false},
+		{RunSucceded, RunRunning, false},
+		{RunFailed, RunRetrying, false},
+		{RunRetrying, RunRunning, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.from)+" to "+string(tc.to), func(t *testing.T) {
+			r := Run{Status: tc.from}
+			err := r.Transition(tc.to)
+			if tc.allowed {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				if r.Status != tc.to {
+					t.Errorf("status = %s, want %s", r.Status, tc.to)
+				}
+				return
+			}
+
+			if !errors.Is(err, ErrIllegalTransition) {
+				t.Errorf("got error %v, want ErrIllegalTransition", err)
+			}
+			if r.Status != tc.from {
+				t.Errorf("status changed to %s after a rejected move", r.Status)
+			}
+		})
+	}
+}

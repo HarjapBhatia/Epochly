@@ -1,1 +1,38 @@
 package domain
+
+import (
+	"fmt"
+	"slices"
+)
+
+type RunStatus string
+
+const (
+	RunScheduled RunStatus = "SCHEDULED"
+	RunQueued    RunStatus = "QUEUED"
+	RunSkipped   RunStatus = "SKIPPED"
+	RunRunning   RunStatus = "RUNNING"
+	RunSucceded  RunStatus = "SUCCEEDED"
+	RunRetrying  RunStatus = "RETRYING"
+	RunFailed    RunStatus = "FAILED"
+)
+
+// the only place that says which status changes are legal
+var allowedTransitions = map[RunStatus][]RunStatus{
+	RunScheduled: {RunQueued, RunSkipped},
+	RunQueued:    {RunRunning, RunSkipped},
+	RunRunning:   {RunSucceded, RunRetrying, RunFailed},
+	RunRetrying:  {RunQueued},
+}
+
+type Run struct {
+	Status RunStatus // more fields come later
+}
+
+func (r *Run) Transition(to RunStatus) error {
+	if !slices.Contains(allowedTransitions[r.Status], to) {
+		return fmt.Errorf("%w: %s -> %s", ErrIllegalTransition, r.Status, to)
+	}
+	r.Status = to
+	return nil
+}
