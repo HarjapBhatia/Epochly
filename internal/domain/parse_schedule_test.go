@@ -66,3 +66,30 @@ func TestIntervalNext(t *testing.T) {
 		})
 	}
 }
+
+
+func TestParseCronErrors(t *testing.T){
+	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name string
+		expr string
+		zone string
+		want error
+	}{
+		{"local zone", "0 9 * * *", "Local", ErrUnknownTimezone},
+		{"made-up zone", "0 9 * * *", "Mars/X", ErrUnknownTimezone},
+		{"never fires", "0 0 30 2 *", "UTC", ErrScheduleNeverFires},
+		{"just a hello", "hello", "UTC", ErrInvalidCronExpr},
+		{"every 5 min in text", "@every 5m", "UTC", ErrInvalidCronExpr},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseSchedule(ScheduleInput{Kind: "cron", Expr: tc.expr, Timezone: tc.zone}, now)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("got error %v, want %v", err, tc.want)
+			}
+		})
+	}
+}

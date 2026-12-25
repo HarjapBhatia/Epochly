@@ -62,12 +62,15 @@ func parseInterval(text string, t time.Time) (Schedule, error) {
 	return IntervalSchedule{Every: every, Anchor: anchor}, nil
 }
 
+// standard cron: when both day fields are set, either one may match
+var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor | cron.DowOrDom | cron.StepWildcard)
+
 func parseCron(text, zone string, t time.Time) (Schedule, error) {
 	if zone == "" {
 		zone = "UTC"
 	}
 	loc, err := time.LoadLocation(zone)
-	if err != nil {
+	if err != nil || zone == "Local" {
 		return nil, invalid("timezone", ErrUnknownTimezone)
 	}
 
@@ -77,7 +80,8 @@ func parseCron(text, zone string, t time.Time) (Schedule, error) {
 		return nil, invalid("schedule.expr", ErrInvalidCronExpr)
 	}
 
-	spec, err := cron.ParseStandard(text)
+	spec, err := cronParser.Parse(text)
+
 	if err != nil {
 		return nil, invalid("schedule.expr", ErrInvalidCronExpr)
 	}
