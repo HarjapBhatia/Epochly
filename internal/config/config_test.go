@@ -26,11 +26,14 @@ func TestLoadNeedsDatabaseURL(t *testing.T) {
 	}
 }
 
-func TestLoadWorkerConcurrency(t *testing.T) {
+func TestLoadNumbers(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
 	for value, want := range map[string]int{"": 50, "8": 8, "0": 0, "many": 0} {
 		t.Setenv("WORKER_CONCURRENCY", value)
 		cfg, err := Load()
+		if err == nil && cfg.RunsPerHour != 1000 {
+			t.Errorf("RunsPerHour = %d, want the default 1000", cfg.RunsPerHour)
+		}
 		if cfg.WorkerConcurrency != want || (err != nil) != (want == 0) {
 			t.Errorf("%q: got %d, error %v", value, cfg.WorkerConcurrency, err)
 		}

@@ -36,7 +36,7 @@ type server struct {
 }
 
 // NewHandler builds the whole API. apiKey must not be empty.
-func NewHandler(jobs JobRepository, runs RunRepository, history HistoryRepository, c clock.Clock, apiKey string) http.Handler {
+func NewHandler(jobs JobRepository, runs RunRepository, history HistoryRepository, limiter RateLimiter, c clock.Clock, apiKey string) http.Handler {
 	s := &server{jobs: jobs, runs: runs, history: history, clock: c}
 
 	v1 := http.NewServeMux()
@@ -56,7 +56,7 @@ func NewHandler(jobs JobRepository, runs RunRepository, history HistoryRepositor
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok"))
 	})
-	root.Handle("/v1/", requireKey(apiKey, v1))
+	root.Handle("/v1/", requireKey(apiKey, limitRequests(limiter, v1)))
 	root.HandleFunc("/", notFound)
 	return root
 }

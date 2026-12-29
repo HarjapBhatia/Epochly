@@ -18,6 +18,7 @@ import (
 	"epochly/internal/history"
 	"epochly/internal/lock"
 	"epochly/internal/queue"
+	"epochly/internal/ratelimit"
 	"epochly/internal/store/postgres"
 	"epochly/internal/worker"
 )
@@ -82,7 +83,8 @@ func run() error {
 		return nil
 	})
 	group.Go(func() error {
-		worker.New(postgres.NewRunRepo(pool), jobs, q, lock.New(client), executor.NewHTTP(), attempts, cfg.WorkerConcurrency).Run(ctx)
+		worker.New(postgres.NewRunRepo(pool), jobs, q, lock.New(client), executor.NewHTTP(), attempts, ratelimit.New(client),
+			cfg.WorkerConcurrency, cfg.RunsPerHour).Run(ctx)
 		return nil
 	})
 	err = group.Wait()

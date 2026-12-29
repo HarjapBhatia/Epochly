@@ -237,7 +237,9 @@ WITH skipped AS (
     UPDATE runs SET
         status = 'SKIPPED',
         finished_at = now(),
-        last_error = coalesce(runs.last_error, 'the job was paused or deleted')
+        -- without an attempt there is no error to keep, only the reason it was waiting
+        last_error = CASE WHEN runs.attempts = 0 THEN 'the job was paused or deleted'
+            ELSE coalesce(runs.last_error, 'the job was paused or deleted') END
     FROM jobs
     WHERE jobs.id = $3 AND jobs.user_id = $4 AND runs.job_id = jobs.id
         AND $1::text IN ('paused', 'deleted')

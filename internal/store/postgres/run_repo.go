@@ -218,8 +218,8 @@ func (r *RunRepo) Retry(ctx context.Context, runID string, attempt int, delay ti
 
 // Postpone puts a started run back because its call could not be made yet. The attempt does not count.
 // Like Retry, it returns SKIPPED when the job was paused or deleted meanwhile.
-func (r *RunRepo) Postpone(ctx context.Context, runID string, attempt int, delay time.Duration) (status domain.RunStatus, retryAt time.Time, err error) {
-	row, err := r.q.PostponeRun(ctx, db.PostponeRunParams{ID: runID, Attempt: int32(attempt), DelayMs: delay.Milliseconds()})
+func (r *RunRepo) Postpone(ctx context.Context, runID string, attempt int, delay time.Duration, reason string) (status domain.RunStatus, retryAt time.Time, err error) {
+	row, err := r.q.PostponeRun(ctx, db.PostponeRunParams{ID: runID, Attempt: int32(attempt), DelayMs: delay.Milliseconds(), Reason: textOrNull(reason)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errOldAttempt
 	}

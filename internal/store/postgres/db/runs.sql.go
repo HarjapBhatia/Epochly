@@ -191,13 +191,16 @@ UPDATE runs SET
     finished_at = CASE WHEN jobs.status IN ('paused', 'deleted') THEN now() END,
     attempts = runs.attempts - 1,
     started_at = NULL,
-    retry_at = now() + interval '1 millisecond' * $1::bigint
+    -- a run that was called before keeps the error of that call
+    last_error = CASE WHEN runs.attempts > 1 THEN runs.last_error ELSE $1 END,
+    retry_at = now() + interval '1 millisecond' * $2::bigint
 FROM jobs
-WHERE runs.id = $2 AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = $3
+WHERE runs.id = $3 AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = $4
 RETURNING runs.status, runs.retry_at
 `
 
 type PostponeRunParams struct {
+	Reason  pgtype.Text
 	DelayMs int64
 	ID      string
 	Attempt int32
@@ -210,7 +213,12 @@ type PostponeRunRow struct {
 
 // undoes StartRun: the call was not made, so it does not count as an attempt
 func (q *Queries) PostponeRun(ctx context.Context, arg PostponeRunParams) (PostponeRunRow, error) {
-	row := q.db.QueryRow(ctx, postponeRun, arg.DelayMs, arg.ID, arg.Attempt)
+	row := q.db.QueryRow(ctx, postponeRun,
+		arg.Reason,
+		arg.DelayMs,
+		arg.ID,
+		arg.Attempt,
+	)
 	var i PostponeRunRow
 	err := row.Scan(&i.Status, &i.RetryAt)
 	return i, err
@@ -369,7 +377,9 @@ const skipStoppedRun = `-- name: SkipStoppedRun :exec
 UPDATE runs SET
     status = 'SKIPPED',
     finished_at = now(),
-    last_error = coalesce(runs.last_error, 'the job was paused or deleted')
+    -- without an attempt there is no error to keep, only the reason it was waiting
+    last_error = CASE WHEN runs.attempts = 0 THEN 'the job was paused or deleted'
+        ELSE coalesce(runs.last_error, 'the job was paused or deleted') END
 FROM jobs
 WHERE runs.id = $1 AND jobs.id = runs.job_id
     AND jobs.status IN ('paused', 'deleted')

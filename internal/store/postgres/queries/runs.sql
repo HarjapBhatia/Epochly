@@ -98,7 +98,9 @@ RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, 
 UPDATE runs SET
     status = 'SKIPPED',
     finished_at = now(),
-    last_error = coalesce(runs.last_error, 'the job was paused or deleted')
+    -- without an attempt there is no error to keep, only the reason it was waiting
+    last_error = CASE WHEN runs.attempts = 0 THEN 'the job was paused or deleted'
+        ELSE coalesce(runs.last_error, 'the job was paused or deleted') END
 FROM jobs
 WHERE runs.id = @id AND jobs.id = runs.job_id
     AND jobs.status IN ('paused', 'deleted')
@@ -131,6 +133,8 @@ UPDATE runs SET
     finished_at = CASE WHEN jobs.status IN ('paused', 'deleted') THEN now() END,
     attempts = runs.attempts - 1,
     started_at = NULL,
+    -- a run that was called before keeps the error of that call
+    last_error = CASE WHEN runs.attempts > 1 THEN runs.last_error ELSE @reason END,
     retry_at = now() + interval '1 millisecond' * @delay_ms::bigint
 FROM jobs
 WHERE runs.id = @id AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = @attempt

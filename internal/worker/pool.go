@@ -11,6 +11,7 @@ import (
 	"epochly/internal/domain"
 	"epochly/internal/executor"
 	"epochly/internal/queue"
+	"epochly/internal/ratelimit"
 )
 
 const (
@@ -24,7 +25,7 @@ type Store interface {
 	State(ctx context.Context, runID string) (domain.RunStatus, time.Time, error)
 	Finish(ctx context.Context, runID string, attempt int, status domain.RunStatus, statusCode int, errText string) error
 	Retry(ctx context.Context, runID string, attempt int, delay time.Duration, statusCode int, errText string) (domain.RunStatus, time.Time, error)
-	Postpone(ctx context.Context, runID string, attempt int, delay time.Duration) (domain.RunStatus, time.Time, error)
+	Postpone(ctx context.Context, runID string, attempt int, delay time.Duration, reason string) (domain.RunStatus, time.Time, error)
 	SkipOverlapping(ctx context.Context, runID string, attempt int) error
 }
 
@@ -49,6 +50,12 @@ type History interface {
 	Record(ctx context.Context, task domain.Task, result executor.Result, took time.Duration) error
 }
 
+// Limits are shared by all workers.
+type Limits interface {
+	Take(ctx context.Context, key string, capacity int, perSecond float64) (ratelimit.Decision, error)
+	CountRun(ctx context.Context, userID string, perHour int) (wait time.Duration, err error)
+}
+
 type Caller interface {
 	Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget) executor.Result
 }
@@ -60,13 +67,17 @@ type Worker struct {
 	locks       Locks
 	caller      Caller
 	history     History
-	hosts       *executor.HostLimit
+	limits      Limits
+	hosts       *HostLimit
 	concurrency int
+	runsPerHour int          // per user
 	busy        atomic.Int32 // messages being handled now
 }
 
-func New(store Store, settings Settings, queue Queue, locks Locks, caller Caller, history History, concurrency int) *Worker {
-	return &Worker{store: store, settings: settings, queue: queue, locks: locks, caller: caller, history: history, hosts: executor.NewHostLimit(), concurrency: concurrency}
+func New(store Store, settings Settings, queue Queue, locks Locks, caller Caller, history History, limits Limits, concurrency, runsPerHour int) *Worker {
+	return &Worker{
+		store: store, settings: settings, queue: queue, locks: locks, caller: caller, history: history, limits: limits,
+		hosts: NewHostLimit(), concurrency: concurrency, runsPerHour: runsPerHour}
 }
 
 // Run works until ctx is cancelled. Then it stops fetching and gives calls in flight up to 25 s to finish.

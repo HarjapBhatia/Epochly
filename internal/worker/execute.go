@@ -69,9 +69,18 @@ func (w *Worker) settle(ctx context.Context, runID string) (done bool, err error
 
 func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 	run := task.Run
-	releaseHost, ok := w.hosts.TryAcquire(task.Target.URL)
+	host := hostOf(task.Target.URL)
+	releaseHost, ok := w.hosts.TryAcquire(host)
 	if !ok {
-		return w.postpone(ctx, run, task.Attempt, 2*time.Second+rand.N(time.Second), "its server is busy")
+		return w.postpone(ctx, run, task.Attempt, busyHostDelay(), "waiting: too many calls to this server at the same time")
+	}
+	// If Valkey can't answer, the call waits: flooding someone's server is worse than being late.
+	if turn, err := w.limits.Take(ctx, "host:"+host, callsPerSecond, callsPerSecond); err != nil || !turn.Allowed {
+		releaseHost()
+		if err != nil {
+			slog.Error("check the server's rate limit", "run_id", run.ID, "error", err)
+		}
+		return w.postpone(ctx, run, task.Attempt, busyHostDelay(), "waiting: too many calls to this server per second")
 	}
 	releaseLease := func() {}
 	if task.Overlap != domain.OverlapAllow {
@@ -82,6 +91,19 @@ func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 			return w.handleOverlap(ctx, task, err)
 		}
 		releaseLease = release
+	}
+	// The last check, so only runs that are really called get counted. A run counts once, its retries are free.
+	if task.Attempt == 1 {
+		wait, err := w.limits.CountRun(ctx, task.UserID, w.runsPerHour)
+		if err != nil {
+			// a product choice: better a few runs too many than everyone's runs waiting because Valkey is down
+			slog.Warn("hourly limit not checked", "run_id", run.ID, "error", err)
+		}
+		if wait > 0 {
+			releaseHost()
+			releaseLease()
+			return w.postpone(ctx, run, task.Attempt, wait, fmt.Sprintf("waiting for the next hour: the limit of %d runs per hour is reached", w.runsPerHour))
+		}
 	}
 	began := time.Now()
 	result := w.caller.Call(ctx, run, task.Attempt, task.Target)
@@ -150,14 +172,18 @@ func (w *Worker) handleOverlap(ctx context.Context, task domain.Task, leaseErr e
 		slog.Info("run skipped, another run of its job is still going", "run_id", run.ID, "job_id", run.JobID)
 		return nil
 	}
-	return w.postpone(ctx, run, task.Attempt, 15*time.Second, "another run of its job is still going")
+	return w.postpone(ctx, run, task.Attempt, 15*time.Second, "waiting: another run of this job is still in progress")
 }
 
+// busyHostDelay is random, so runs that wait for the same server don't all come back together.
+func busyHostDelay() time.Duration { return 2*time.Second + rand.N(time.Second) }
+
 // postpone puts a run back because its call can't be made yet. This does not count as an attempt.
+// The reason is saved with the run.
 func (w *Worker) postpone(ctx context.Context, run domain.Run, attempt int, delay time.Duration, reason string) error {
 	ctx, cancel := context.WithTimeout(ctx, ioTimeout)
 	defer cancel()
-	status, retryAt, err := w.store.Postpone(ctx, run.ID, attempt, delay)
+	status, retryAt, err := w.store.Postpone(ctx, run.ID, attempt, delay, reason)
 	if err != nil || status != domain.RunRetrying {
 		return err
 	}

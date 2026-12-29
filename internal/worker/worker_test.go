@@ -11,6 +11,7 @@ import (
 	"epochly/internal/domain"
 	"epochly/internal/executor"
 	"epochly/internal/queue"
+	"epochly/internal/ratelimit"
 )
 
 var later = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -34,9 +35,14 @@ type fake struct {
 	settingsErr error
 	historyErr  error
 	recorded    int
+	hostBusy    bool // too many calls per second to the server
+	limitErr    error
+	overLimit   bool // the user has no runs left this hour
+	counted     int
 
 	calling, mostCalling int
 	saved                map[string]domain.RunStatus
+	delay                time.Duration // of the last postponed run
 	acked, buried        []string
 	retries              map[string]time.Time
 }
@@ -103,8 +109,25 @@ func (f *fake) url(id string) string {
 	return "http://" + id + ".example/"
 }
 
-func (f *fake) Postpone(ctx context.Context, id string, _ int, _ time.Duration) (domain.RunStatus, time.Time, error) {
+func (f *fake) Postpone(ctx context.Context, id string, _ int, delay time.Duration, _ string) (domain.RunStatus, time.Time, error) {
+	f.mu.Lock()
+	f.delay = delay
+	f.mu.Unlock()
 	return f.Retry(ctx, id, 0, 0, 0, "")
+}
+
+func (f *fake) Take(context.Context, string, int, float64) (ratelimit.Decision, error) {
+	return ratelimit.Decision{Allowed: !f.hostBusy && f.limitErr == nil}, f.limitErr
+}
+
+func (f *fake) CountRun(context.Context, string, int) (time.Duration, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.counted++
+	if f.overLimit {
+		return 40 * time.Minute, nil
+	}
+	return 0, f.limitErr
 }
 
 func (f *fake) State(context.Context, string) (domain.RunStatus, time.Time, error) {
@@ -224,7 +247,7 @@ func TestHandle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(0)
 			tc.setup(f)
-			New(f, f, f, f, f, f, 1).handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
+			New(f, f, f, f, f, f, f, 1, 1000).handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
 
 			if f.saved["r"] != tc.wantSaved {
 				t.Errorf("saved %q, want %q", f.saved["r"], tc.wantSaved)
@@ -240,6 +263,45 @@ func TestHandle(t *testing.T) {
 			}
 			if got := f.retries["r"].Equal(later); got != tc.wantRetry {
 				t.Errorf("in retry set = %v, want %v", got, tc.wantRetry)
+			}
+		})
+	}
+}
+
+func TestLimits(t *testing.T) {
+	down := errors.New("valkey down")
+	cases := []struct {
+		name               string
+		setup              func(*fake)
+		wantCall           bool
+		minDelay, maxDelay time.Duration
+		wantCounted        int
+	}{
+		{"free", func(*fake) {}, true, 0, 0, 1},
+		{"server is busy", func(f *fake) { f.hostBusy = true }, false, 2 * time.Second, 3 * time.Second, 0},
+		{"can't check the server's limit", func(f *fake) { f.limitErr = down }, false, 2 * time.Second, 3 * time.Second, 0},
+		{"over the hourly limit", func(f *fake) { f.overLimit = true }, false, 40 * time.Minute, 40 * time.Minute, 1},
+		{"a retry is not counted", func(f *fake) { f.overLimit = true; f.attempt = 2 }, true, 0, 0, 0},
+		{"a skipped run is not counted", func(f *fake) { f.leased = true }, false, 0, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(0)
+			f.overlap = domain.OverlapSkip
+			tc.setup(f)
+			w := New(f, f, f, f, f, f, f, 1, 1000)
+			w.handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
+			if called := f.mostCalling == 1; called != tc.wantCall {
+				t.Errorf("called = %v, want %v", called, tc.wantCall)
+			}
+			if f.delay < tc.minDelay || f.delay > tc.maxDelay {
+				t.Errorf("delay = %v, want %v to %v", f.delay, tc.minDelay, tc.maxDelay)
+			}
+			if f.counted != tc.wantCounted {
+				t.Errorf("counted %d times, want %d", f.counted, tc.wantCounted)
+			}
+			if f.holding != 0 || len(w.hosts.hosts) != 0 || len(f.acked) != 1 {
+				t.Errorf("left behind: %d leases, %d server places; %d acks", f.holding, len(w.hosts.hosts), len(f.acked))
 			}
 		})
 	}
@@ -281,7 +343,7 @@ func TestDeadRunIsBuried(t *testing.T) {
 	f.result = executor.Result{Outcome: executor.Temporary}
 	task := domain.Task{Run: domain.Run{ID: "r", Status: domain.RunRunning}, Attempt: 3,
 		CallSettings: domain.CallSettings{Retry: domain.RetryPolicy{MaxAttempts: 3}}}
-	if err := New(f, f, f, f, f, f, 1).execute(context.Background(), task); err != nil {
+	if err := New(f, f, f, f, f, f, f, 1, 1000).execute(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if f.saved["r"] != domain.RunDead || len(f.buried) != 1 {
@@ -305,7 +367,7 @@ func TestPoolStaysWithinTheLimit(t *testing.T) {
 	f.callTime = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go New(f, f, f, f, f, f, 20).Run(ctx)
+	go New(f, f, f, f, f, f, f, 20, 1000).Run(ctx)
 
 	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 200 })
 	f.mu.Lock()
@@ -321,7 +383,7 @@ func TestBusyHostPostponesRuns(t *testing.T) {
 	f.callTime = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go New(f, f, f, f, f, f, 20).Run(ctx)
+	go New(f, f, f, f, f, f, f, 20, 1000).Run(ctx)
 
 	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 30 })
 	f.mu.Lock()
@@ -348,7 +410,7 @@ func TestShutdownLetsCallsFinish(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		New(f, f, f, f, f, f, 20).Run(ctx)
+		New(f, f, f, f, f, f, f, 20, 1000).Run(ctx)
 		close(stopped)
 	}()
 

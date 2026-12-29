@@ -20,6 +20,7 @@ import (
 	"epochly/internal/config"
 	"epochly/internal/history"
 	"epochly/internal/queue"
+	"epochly/internal/ratelimit"
 	"epochly/internal/store/postgres"
 )
 
@@ -71,7 +72,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewHandler(jobs, postgres.NewRunRepo(pool), attempts, clock.RealClock{}, cfg.DevAPIKey),
+		Handler:           api.NewHandler(jobs, postgres.NewRunRepo(pool), attempts, ratelimit.New(client), clock.RealClock{}, cfg.DevAPIKey),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 	}
