@@ -19,20 +19,21 @@ var later = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 type fake struct {
 	mu sync.Mutex
 
-	messages   []queue.Message
-	state      domain.RunStatus // set: Start refuses and State returns this
-	stopped    bool             // the job was paused during the call
-	saveErr    error
-	result     executor.Result
-	callTime   time.Duration
-	sameHost   bool // all runs call one server
-	overlap    domain.OverlapPolicy
-	attempt    int  // 0 means 1
-	leased     bool // another run of the job is going
-	leaseErr   error
-	holding    int
-	historyErr error
-	recorded   int
+	messages    []queue.Message
+	state       domain.RunStatus // set: Start refuses and State returns this
+	stopped     bool             // the job was paused during the call
+	saveErr     error
+	result      executor.Result
+	callTime    time.Duration
+	sameHost    bool // all runs call one server
+	overlap     domain.OverlapPolicy
+	attempt     int  // 0 means 1
+	leased      bool // another run of the job is going
+	leaseErr    error
+	holding     int
+	settingsErr error
+	historyErr  error
+	recorded    int
 
 	calling, mostCalling int
 	saved                map[string]domain.RunStatus
@@ -57,12 +58,21 @@ func (f *fake) Start(_ context.Context, id string) (*domain.Task, error) {
 		return nil, nil
 	}
 	return &domain.Task{
-		Run:     domain.Run{ID: id, Status: domain.RunRunning},
-		Attempt: max(f.attempt, 1),
-		Overlap: f.overlap,
-		Target:  domain.HTTPTarget{URL: f.url(id)},
-		Retry:   domain.RetryPolicy{MaxAttempts: 2, BaseDelay: time.Second, MaxDelay: time.Second},
+		Run:          domain.Run{ID: id, JobID: id, Status: domain.RunRunning},
+		Attempt:      max(f.attempt, 1),
+		CallSettings: domain.CallSettings{Version: 7},
 	}, nil
+}
+
+func (f *fake) Get(_ context.Context, jobID string, minVersion int) (domain.CallSettings, error) {
+	if minVersion != 7 {
+		return domain.CallSettings{}, errors.New("the worker must ask for the version that Start returned")
+	}
+	return domain.CallSettings{
+		Overlap: f.overlap,
+		Target:  domain.HTTPTarget{URL: f.url(jobID)},
+		Retry:   domain.RetryPolicy{MaxAttempts: 2, BaseDelay: time.Second, MaxDelay: time.Second},
+	}, f.settingsErr
 }
 
 func (f *fake) Hold(context.Context, string, time.Duration) (func(), bool, error) {
@@ -195,6 +205,7 @@ func TestHandle(t *testing.T) {
 		{"result can't be saved", func(f *fake) { f.saveErr = errors.New("database down") }, "", false, false},
 		{"retry can't be saved", func(f *fake) { f.result = temporary; f.saveErr = errors.New("database down") }, "", false, false},
 
+		{"settings can't be loaded", func(f *fake) { f.settingsErr = errors.New("database down") }, "", false, false},
 		{"history is down", func(f *fake) { f.historyErr = errors.New("mongodb down") }, domain.RunSucceeded, true, false},
 		{"overlap allowed", func(f *fake) { f.overlap = domain.OverlapAllow; f.leased = true }, domain.RunSucceeded, true, false},
 		{"skip, job is free", func(f *fake) { f.overlap = domain.OverlapSkip }, domain.RunSucceeded, true, false},
@@ -213,7 +224,7 @@ func TestHandle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(0)
 			tc.setup(f)
-			New(f, f, f, f, f, 1).handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
+			New(f, f, f, f, f, f, 1).handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
 
 			if f.saved["r"] != tc.wantSaved {
 				t.Errorf("saved %q, want %q", f.saved["r"], tc.wantSaved)
@@ -268,8 +279,9 @@ func TestNextStatus(t *testing.T) {
 func TestDeadRunIsBuried(t *testing.T) {
 	f := newFake(0)
 	f.result = executor.Result{Outcome: executor.Temporary}
-	task := domain.Task{Run: domain.Run{ID: "r", Status: domain.RunRunning}, Attempt: 3, Retry: domain.RetryPolicy{MaxAttempts: 3}}
-	if err := New(f, f, f, f, f, 1).execute(context.Background(), task); err != nil {
+	task := domain.Task{Run: domain.Run{ID: "r", Status: domain.RunRunning}, Attempt: 3,
+		CallSettings: domain.CallSettings{Retry: domain.RetryPolicy{MaxAttempts: 3}}}
+	if err := New(f, f, f, f, f, f, 1).execute(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if f.saved["r"] != domain.RunDead || len(f.buried) != 1 {
@@ -293,7 +305,7 @@ func TestPoolStaysWithinTheLimit(t *testing.T) {
 	f.callTime = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go New(f, f, f, f, f, 20).Run(ctx)
+	go New(f, f, f, f, f, f, 20).Run(ctx)
 
 	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 200 })
 	f.mu.Lock()
@@ -309,7 +321,7 @@ func TestBusyHostPostponesRuns(t *testing.T) {
 	f.callTime = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go New(f, f, f, f, f, 20).Run(ctx)
+	go New(f, f, f, f, f, f, 20).Run(ctx)
 
 	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 30 })
 	f.mu.Lock()
@@ -336,7 +348,7 @@ func TestShutdownLetsCallsFinish(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		New(f, f, f, f, f, 20).Run(ctx)
+		New(f, f, f, f, f, f, 20).Run(ctx)
 		close(stopped)
 	}()
 

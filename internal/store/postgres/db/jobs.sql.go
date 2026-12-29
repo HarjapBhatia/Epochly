@@ -97,6 +97,45 @@ func (q *Queries) CreateJob(ctx context.Context, arg CreateJobParams) (Job, erro
 	return i, err
 }
 
+const getCallSettings = `-- name: GetCallSettings :one
+SELECT user_id, version, target_method, target_url, target_headers, target_body, timeout_ms,
+    retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy
+FROM jobs WHERE id = $1
+`
+
+type GetCallSettingsRow struct {
+	UserID           string
+	Version          int32
+	TargetMethod     string
+	TargetUrl        string
+	TargetHeaders    []byte
+	TargetBody       string
+	TimeoutMs        int32
+	RetryMaxAttempts int32
+	RetryBaseMs      int64
+	RetryMaxMs       int64
+	OverlapPolicy    string
+}
+
+func (q *Queries) GetCallSettings(ctx context.Context, id string) (GetCallSettingsRow, error) {
+	row := q.db.QueryRow(ctx, getCallSettings, id)
+	var i GetCallSettingsRow
+	err := row.Scan(
+		&i.UserID,
+		&i.Version,
+		&i.TargetMethod,
+		&i.TargetUrl,
+		&i.TargetHeaders,
+		&i.TargetBody,
+		&i.TimeoutMs,
+		&i.RetryMaxAttempts,
+		&i.RetryBaseMs,
+		&i.RetryMaxMs,
+		&i.OverlapPolicy,
+	)
+	return i, err
+}
+
 const getJob = `-- name: GetJob :one
 SELECT id, user_id, name, schedule_kind, schedule_text, timezone, target_method, target_url, target_headers, target_body, timeout_ms, retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy, missed_policy, signing_secret, status, next_run_at, version, created_at, updated_at FROM jobs
 WHERE id = $1 AND user_id = $2 AND status <> 'deleted'

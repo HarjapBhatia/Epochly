@@ -92,9 +92,7 @@ WHERE runs.id = @id AND jobs.id = runs.job_id
         OR (runs.status = 'RETRYING' AND runs.retry_at <= now())
         OR (runs.status = 'RUNNING' AND runs.attempts < jobs.retry_max_attempts
             AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '15 seconds'))
-RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at,
-    jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms,
-    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms, jobs.overlap_policy, jobs.user_id;
+RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at, jobs.version;
 
 -- name: SkipStoppedRun :exec
 UPDATE runs SET

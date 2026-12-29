@@ -34,15 +34,21 @@ type Run struct {
 	Status       RunStatus
 }
 
+// CallSettings is the part of a job that a worker needs to make its calls.
+type CallSettings struct {
+	UserID  string
+	Version int // of the job these settings belong to
+	Target  HTTPTarget
+	Retry   RetryPolicy
+	Overlap OverlapPolicy
+}
+
 // Task is one started attempt of a run, with everything a worker needs.
 type Task struct {
 	Run       Run
-	UserID    string
 	Attempt   int // 1, 2, 3...
 	StartedAt time.Time
-	Target    HTTPTarget
-	Retry     RetryPolicy
-	Overlap   OverlapPolicy
+	CallSettings
 }
 
 func (r *Run) Transition(to RunStatus) error {

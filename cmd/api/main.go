@@ -15,9 +15,11 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"epochly/internal/api"
+	"epochly/internal/cache"
 	"epochly/internal/clock"
 	"epochly/internal/config"
 	"epochly/internal/history"
+	"epochly/internal/queue"
 	"epochly/internal/store/postgres"
 )
 
@@ -36,6 +38,9 @@ func run() error {
 	if cfg.DevAPIKey == "" {
 		return errors.New("DEV_API_KEY is required")
 	}
+	if cfg.ValkeyAddr == "" {
+		return errors.New("VALKEY_ADDR is required")
+	}
 	if cfg.MongoURI == "" {
 		return errors.New("MONGO_URI is required")
 	}
@@ -52,6 +57,12 @@ func run() error {
 		return fmt.Errorf("database ping: %w", err)
 	}
 
+	client, err := queue.Connect(cfg.ValkeyAddr)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	jobs := cache.NewJobRepo(postgres.NewJobRepo(pool), client)
 	attempts, err := history.New(cfg.MongoURI)
 	if err != nil {
 		return err
@@ -60,7 +71,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewHandler(postgres.NewJobRepo(pool), postgres.NewRunRepo(pool), attempts, clock.RealClock{}, cfg.DevAPIKey),
+		Handler:           api.NewHandler(jobs, postgres.NewRunRepo(pool), attempts, clock.RealClock{}, cfg.DevAPIKey),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 	}

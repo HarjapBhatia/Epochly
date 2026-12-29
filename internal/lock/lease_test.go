@@ -4,38 +4,16 @@ package lock
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/testcontainers/testcontainers-go"
-	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
-	"github.com/valkey-io/valkey-go"
+	"epochly/internal/testenv"
 )
 
-func startValkey(t *testing.T) valkey.Client {
-	t.Helper()
-	container, err := tcredis.Run(t.Context(), "valkey/valkey:8.1.13")
-	testcontainers.CleanupContainer(t, container)
-	if err != nil {
-		t.Fatalf("start valkey: %v", err)
-	}
-	addr, err := container.ConnectionString(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{strings.TrimPrefix(addr, "redis://")}, DisableCache: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	return client
-}
-
 func TestLease(t *testing.T) {
-	client := startValkey(t) // shared: every test uses its own key
+	client := testenv.Valkey(t) // shared: every test uses its own key
 	locks := New(client)
 	ctx := t.Context()
 

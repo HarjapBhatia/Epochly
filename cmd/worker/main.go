@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"epochly/internal/cache"
 	"epochly/internal/config"
 	"epochly/internal/executor"
 	"epochly/internal/history"
@@ -68,14 +69,20 @@ func run() error {
 	}
 	defer attempts.Close()
 
+	jobs := cache.NewJobs(client, postgres.NewJobRepo(pool).CallSettings)
+
 	slog.Info("worker running", "concurrency", cfg.WorkerConcurrency)
 	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		jobs.LogStats(ctx)
+		return nil
+	})
 	group.Go(func() error {
 		attempts.KeepIndexes(ctx)
 		return nil
 	})
 	group.Go(func() error {
-		worker.New(postgres.NewRunRepo(pool), q, lock.New(client), executor.NewHTTP(), attempts, cfg.WorkerConcurrency).Run(ctx)
+		worker.New(postgres.NewRunRepo(pool), jobs, q, lock.New(client), executor.NewHTTP(), attempts, cfg.WorkerConcurrency).Run(ctx)
 		return nil
 	})
 	err = group.Wait()

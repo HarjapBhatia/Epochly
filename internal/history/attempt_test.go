@@ -15,14 +15,13 @@ func testTask() domain.Task {
 	start := time.Date(2026, 12, 30, 3, 30, 1, 0, time.UTC)
 	return domain.Task{
 		Run:       domain.Run{ID: "run-1", JobID: "job-1", ScheduledFor: start.Add(-time.Second)},
-		UserID:    "user-1",
 		Attempt:   2,
 		StartedAt: start,
-		Target: domain.HTTPTarget{
+		CallSettings: domain.CallSettings{UserID: "user-1", Target: domain.HTTPTarget{
 			Method:  "POST",
 			URL:     "https://bob:hunter2@example.com/hook",
 			Headers: map[string]string{"x-custom": "s3cret", "authorization": "Bearer s3cret"},
-		},
+		}},
 	}
 }
 

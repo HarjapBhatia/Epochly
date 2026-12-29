@@ -152,6 +152,38 @@ func (r *JobRepo) SetStatus(ctx context.Context, userID, id string, status domai
 	return toDomain(row)
 }
 
+// CallSettings returns what a worker needs to call the job's target.
+func (r *JobRepo) CallSettings(ctx context.Context, jobID string) (domain.CallSettings, error) {
+	row, err := r.q.GetCallSettings(ctx, jobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.CallSettings{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.CallSettings{}, fmt.Errorf("get call settings: %w", err)
+	}
+	var headers map[string]string
+	if err := json.Unmarshal(row.TargetHeaders, &headers); err != nil {
+		return domain.CallSettings{}, fmt.Errorf("stored headers: %w", err)
+	}
+	return domain.CallSettings{
+		UserID:  row.UserID,
+		Version: int(row.Version),
+		Target: domain.HTTPTarget{
+			Method:  row.TargetMethod,
+			URL:     row.TargetUrl,
+			Headers: headers,
+			Body:    row.TargetBody,
+			Timeout: time.Duration(row.TimeoutMs) * time.Millisecond,
+		},
+		Retry: domain.RetryPolicy{
+			MaxAttempts: int(row.RetryMaxAttempts),
+			BaseDelay:   time.Duration(row.RetryBaseMs) * time.Millisecond,
+			MaxDelay:    time.Duration(row.RetryMaxMs) * time.Millisecond,
+		},
+		Overlap: domain.OverlapPolicy(row.OverlapPolicy),
+	}, nil
+}
+
 func toDomain(row db.Job) (*domain.Job, error) {
 	input := domain.ScheduleInput{Kind: row.ScheduleKind, Expr: row.ScheduleText, Timezone: row.Timezone}
 

@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -137,7 +136,7 @@ func (r *RunRepo) QueueRetries(ctx context.Context, ids []string) error {
 	return nil
 }
 
-// Start lets only one worker start a run, with the job's current settings.
+// Start lets only one worker start a run. Of the job's settings it returns only the current version.
 // It returns nil when the run can't start now; State then tells why.
 func (r *RunRepo) Start(ctx context.Context, runID string) (*domain.Task, error) {
 	row, err := r.q.StartRun(ctx, runID)
@@ -148,10 +147,6 @@ func (r *RunRepo) Start(ctx context.Context, runID string) (*domain.Task, error)
 		return nil, fmt.Errorf("start run: %w", err)
 	}
 
-	var headers map[string]string
-	if err := json.Unmarshal(row.TargetHeaders, &headers); err != nil {
-		return nil, fmt.Errorf("stored headers: %w", err)
-	}
 	return &domain.Task{
 		Run: domain.Run{
 			ID:           row.ID,
@@ -159,22 +154,9 @@ func (r *RunRepo) Start(ctx context.Context, runID string) (*domain.Task, error)
 			ScheduledFor: row.ScheduledFor.UTC(),
 			Status:       domain.RunStatus(row.Status),
 		},
-		UserID:    row.UserID,
-		Attempt:   int(row.Attempts),
-		StartedAt: row.StartedAt.UTC(),
-		Target: domain.HTTPTarget{
-			Method:  row.TargetMethod,
-			URL:     row.TargetUrl,
-			Headers: headers,
-			Body:    row.TargetBody,
-			Timeout: time.Duration(row.TimeoutMs) * time.Millisecond,
-		},
-		Retry: domain.RetryPolicy{
-			MaxAttempts: int(row.RetryMaxAttempts),
-			BaseDelay:   time.Duration(row.RetryBaseMs) * time.Millisecond,
-			MaxDelay:    time.Duration(row.RetryMaxMs) * time.Millisecond,
-		},
-		Overlap: domain.OverlapPolicy(row.OverlapPolicy),
+		Attempt:      int(row.Attempts),
+		StartedAt:    row.StartedAt.UTC(),
+		CallSettings: domain.CallSettings{Version: int(row.Version)},
 	}, nil
 }
 

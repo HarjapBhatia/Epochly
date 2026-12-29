@@ -395,28 +395,17 @@ WHERE runs.id = $1 AND jobs.id = runs.job_id
         OR (runs.status = 'RETRYING' AND runs.retry_at <= now())
         OR (runs.status = 'RUNNING' AND runs.attempts < jobs.retry_max_attempts
             AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '15 seconds'))
-RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at,
-    jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms,
-    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms, jobs.overlap_policy, jobs.user_id
+RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at, jobs.version
 `
 
 type StartRunRow struct {
-	ID               string
-	JobID            string
-	ScheduledFor     time.Time
-	Status           string
-	Attempts         int32
-	StartedAt        *time.Time
-	TargetMethod     string
-	TargetUrl        string
-	TargetHeaders    []byte
-	TargetBody       string
-	TimeoutMs        int32
-	RetryMaxAttempts int32
-	RetryBaseMs      int64
-	RetryMaxMs       int64
-	OverlapPolicy    string
-	UserID           string
+	ID           string
+	JobID        string
+	ScheduledFor time.Time
+	Status       string
+	Attempts     int32
+	StartedAt    *time.Time
+	Version      int32
 }
 
 // SCHEDULED: the scheduler sent the message but has not committed QUEUED yet; this waits for it.
@@ -431,16 +420,7 @@ func (q *Queries) StartRun(ctx context.Context, id string) (StartRunRow, error) 
 		&i.Status,
 		&i.Attempts,
 		&i.StartedAt,
-		&i.TargetMethod,
-		&i.TargetUrl,
-		&i.TargetHeaders,
-		&i.TargetBody,
-		&i.TimeoutMs,
-		&i.RetryMaxAttempts,
-		&i.RetryBaseMs,
-		&i.RetryMaxMs,
-		&i.OverlapPolicy,
-		&i.UserID,
+		&i.Version,
 	)
 	return i, err
 }

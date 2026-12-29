@@ -69,3 +69,8 @@ UPDATE jobs SET
     updated_at = now()
 WHERE jobs.id = @id AND jobs.user_id = @user_id AND jobs.status <> 'deleted'
 RETURNING *;
+
+-- name: GetCallSettings :one
+SELECT user_id, version, target_method, target_url, target_headers, target_body, timeout_ms,
+    retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy
+FROM jobs WHERE id = @id;

@@ -29,7 +29,7 @@ func (w *Worker) handle(ctx context.Context, msg queue.Message) {
 	var done bool
 	if task == nil {
 		done, err = w.settle(startCtx, msg.RunID)
-	} else {
+	} else if task.CallSettings, err = w.settings.Get(startCtx, task.Run.JobID, task.Version); err == nil {
 		done, err = true, w.execute(ctx, *task)
 	}
 	if err != nil {
