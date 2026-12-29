@@ -94,14 +94,10 @@ func (s *server) listJobs(w http.ResponseWriter, r *http.Request) {
 		after = id.String()
 	}
 
-	limit := defaultPageSize
-	if text := r.URL.Query().Get("limit"); text != "" {
-		n, err := strconv.Atoi(text)
-		if err != nil || n < 1 || n > maxPageSize {
-			fail(w, r, fmt.Errorf("%w: limit must be 1 to %d", errBadRequest, maxPageSize))
-			return
-		}
-		limit = n
+	limit, err := pageSize(r)
+	if err != nil {
+		fail(w, r, err)
+		return
 	}
 
 	jobs, err := s.jobs.List(r.Context(), userID(r), after, limit)
@@ -237,6 +233,18 @@ func (s *server) reply(w http.ResponseWriter, r *http.Request, status int, job *
 		return
 	}
 	writeJSON(w, status, toResponse(job))
+}
+
+func pageSize(r *http.Request) (int, error) {
+	text := r.URL.Query().Get("limit")
+	if text == "" {
+		return defaultPageSize, nil
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 1 || n > maxPageSize {
+		return 0, fmt.Errorf("%w: limit must be 1 to %d", errBadRequest, maxPageSize)
+	}
+	return n, nil
 }
 
 // an id that isn't a uuid can't exist, so it is "not found" rather than a database error

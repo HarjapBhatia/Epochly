@@ -14,6 +14,7 @@ import (
 
 	"epochly/internal/config"
 	"epochly/internal/executor"
+	"epochly/internal/history"
 	"epochly/internal/lock"
 	"epochly/internal/queue"
 	"epochly/internal/store/postgres"
@@ -34,6 +35,9 @@ func run() error {
 	}
 	if cfg.ValkeyAddr == "" {
 		return errors.New("VALKEY_ADDR is required")
+	}
+	if cfg.MongoURI == "" {
+		return errors.New("MONGO_URI is required")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -58,10 +62,20 @@ func run() error {
 		return err
 	}
 
+	attempts, err := history.New(cfg.MongoURI)
+	if err != nil {
+		return err
+	}
+	defer attempts.Close()
+
 	slog.Info("worker running", "concurrency", cfg.WorkerConcurrency)
 	group, ctx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		worker.New(postgres.NewRunRepo(pool), q, lock.New(client), executor.NewHTTP(), cfg.WorkerConcurrency).Run(ctx)
+		attempts.KeepIndexes(ctx)
+		return nil
+	})
+	group.Go(func() error {
+		worker.New(postgres.NewRunRepo(pool), q, lock.New(client), executor.NewHTTP(), attempts, cfg.WorkerConcurrency).Run(ctx)
 		return nil
 	})
 	err = group.Wait()

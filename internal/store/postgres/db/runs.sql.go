@@ -397,7 +397,7 @@ WHERE runs.id = $1 AND jobs.id = runs.job_id
             AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '15 seconds'))
 RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at,
     jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms,
-    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms, jobs.overlap_policy
+    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms, jobs.overlap_policy, jobs.user_id
 `
 
 type StartRunRow struct {
@@ -416,6 +416,7 @@ type StartRunRow struct {
 	RetryBaseMs      int64
 	RetryMaxMs       int64
 	OverlapPolicy    string
+	UserID           string
 }
 
 // SCHEDULED: the scheduler sent the message but has not committed QUEUED yet; this waits for it.
@@ -439,6 +440,7 @@ func (q *Queries) StartRun(ctx context.Context, id string) (StartRunRow, error) 
 		&i.RetryBaseMs,
 		&i.RetryMaxMs,
 		&i.OverlapPolicy,
+		&i.UserID,
 	)
 	return i, err
 }

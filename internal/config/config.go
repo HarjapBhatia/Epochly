@@ -11,6 +11,7 @@ type Config struct {
 	HTTPAddr          string
 	DatabaseURL       string
 	ValkeyAddr        string
+	MongoURI          string
 	DevAPIKey         string // temporary login until real API keys (stage 14)
 	WorkerConcurrency int    // calls one worker makes at the same time
 }
@@ -21,6 +22,7 @@ func Load() (Config, error) {
 		HTTPAddr:          os.Getenv("HTTP_ADDR"),
 		DatabaseURL:       os.Getenv("DATABASE_URL"),
 		ValkeyAddr:        os.Getenv("VALKEY_ADDR"),
+		MongoURI:          os.Getenv("MONGO_URI"),
 		DevAPIKey:         os.Getenv("DEV_API_KEY"),
 		WorkerConcurrency: 50,
 	}

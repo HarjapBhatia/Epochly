@@ -42,7 +42,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errBadRequest):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, domain.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not_found", "job not found")
+		writeError(w, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, domain.ErrVersionConflict):
 		writeError(w, http.StatusConflict, "version_conflict", "job was changed by someone else, reload it and try again")
 	case errors.Is(err, domain.ErrJobNotActive):

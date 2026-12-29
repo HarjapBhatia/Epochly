@@ -159,6 +159,7 @@ func (r *RunRepo) Start(ctx context.Context, runID string) (*domain.Task, error)
 			ScheduledFor: row.ScheduledFor.UTC(),
 			Status:       domain.RunStatus(row.Status),
 		},
+		UserID:    row.UserID,
 		Attempt:   int(row.Attempts),
 		StartedAt: row.StartedAt.UTC(),
 		Target: domain.HTTPTarget{

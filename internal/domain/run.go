@@ -37,6 +37,7 @@ type Run struct {
 // Task is one started attempt of a run, with everything a worker needs.
 type Task struct {
 	Run       Run
+	UserID    string
 	Attempt   int // 1, 2, 3...
 	StartedAt time.Time
 	Target    HTTPTarget

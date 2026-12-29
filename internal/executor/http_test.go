@@ -2,6 +2,8 @@ package executor
 
 import (
 	"context"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -35,6 +37,9 @@ func TestCallSendsRequest(t *testing.T) {
 
 	if r := call(srv.URL, 5*time.Second); r.Outcome != Success || r.StatusCode != 200 || r.Error != "" {
 		t.Fatalf("result = %+v", r)
+	}
+	if r := call(srv.URL, 5*time.Second); len(r.Body) != 64*1024 || r.Headers.Get("Content-Type") == "" {
+		t.Errorf("kept %d bytes and headers %v, want 64 KB and the headers", len(r.Body), r.Headers)
 	}
 	want := map[string]string{
 		"X-Mine":                "yes",
@@ -121,6 +126,33 @@ func TestRetryAfter(t *testing.T) {
 	} {
 		if got := retryAfter(header, now); got != want {
 			t.Errorf("retryAfter(%q) = %v, want %v", header, got, want)
+		}
+	}
+}
+
+func TestErrorKind(t *testing.T) {
+	refused := httptest.NewServer(nil)
+	refused.Close()
+	badCert := httptest.NewTLSServer(nil) // signed by nobody we trust
+	badCert.Config.ErrorLog = log.New(io.Discard, "", 0)
+	defer badCert.Close()
+	stop := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	defer slow.Close()
+	defer close(stop)
+
+	for url, want := range map[string]string{
+		refused.URL:               "refused",
+		badCert.URL:               "tls",
+		slow.URL:                  "timeout",
+		"http://nowhere.invalid/": "dns",
+	} {
+		timeout := 10 * time.Second // enough for a slow first TLS connection
+		if want == "timeout" {
+			timeout = 300 * time.Millisecond
+		}
+		if r := call(url, timeout); r.ErrorKind != want {
+			t.Errorf("%s: kind %q (%s), want %q", url, r.ErrorKind, r.Error, want)
 		}
 	}
 }

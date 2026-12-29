@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"epochly/internal/domain"
+	"epochly/internal/executor"
 	"epochly/internal/queue"
 )
 
@@ -72,18 +73,34 @@ func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 	if !ok {
 		return w.postpone(ctx, run, task.Attempt, 2*time.Second+rand.N(time.Second), "its server is busy")
 	}
+	releaseLease := func() {}
 	if task.Overlap != domain.OverlapAllow {
 		// the ttl only matters if this worker dies: until then the lease is renewed
-		releaseLease, ok, err := w.locks.Hold(ctx, "running:job:"+run.JobID, task.Target.Timeout+30*time.Second)
+		release, ok, err := w.locks.Hold(ctx, "running:job:"+run.JobID, task.Target.Timeout+30*time.Second)
 		if err != nil || !ok {
 			releaseHost()
 			return w.handleOverlap(ctx, task, err)
 		}
-		defer releaseLease()
+		releaseLease = release
 	}
+	began := time.Now()
 	result := w.caller.Call(ctx, run, task.Attempt, task.Target)
+	took := time.Since(began)
 	releaseHost()
+	err := w.save(ctx, task, result)
+	releaseLease()
 
+	// last, and only a warning: the history must never decide what happens to a run.
+	// shortcut: with MongoDB down every call keeps its place in the pool 2 s longer, write in the background if that hurts
+	if err := w.history.Record(ctx, task, result, took); err != nil {
+		slog.Warn("history not written", "run_id", run.ID, "error", err)
+	}
+	return err
+}
+
+// save records the outcome of an attempt in Postgres and plans a retry if there will be one.
+func (w *Worker) save(ctx context.Context, task domain.Task, result executor.Result) error {
+	run := task.Run
 	status, delay := nextStatus(result, task.Retry, task.Attempt, rand.Int64N)
 	if err := run.Transition(status); err != nil {
 		return err

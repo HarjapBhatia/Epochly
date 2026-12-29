@@ -82,7 +82,7 @@ type testAPI struct {
 func newTestAPI(t *testing.T) *testAPI {
 	repo := &fakeRepo{}
 	c := clock.NewFakeClock(time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)) // 08:30 IST
-	return &testAPI{t, repo, c, NewHandler(repo, repo, c, testKey)}
+	return &testAPI{t, repo, c, NewHandler(repo, repo, &fakeHistory{}, c, testKey)}
 }
 
 // call sends a request, checks the status, and returns the decoded JSON answer

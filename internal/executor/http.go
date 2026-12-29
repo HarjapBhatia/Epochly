@@ -3,6 +3,7 @@ package executor
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"epochly/internal/domain"
@@ -35,6 +37,11 @@ type Result struct {
 	Error      string // empty on success
 	Outcome    Outcome
 	RetryAfter time.Duration // the target asked to wait at least this long
+
+	// details for the history only
+	Headers   http.Header
+	Body      []byte // the first 64 KB
+	ErrorKind string // timeout, dns, refused or tls; empty for anything else
 }
 
 // HTTP is safe for many goroutines; share one so connections are reused.
@@ -87,11 +94,12 @@ func (h *HTTP) Call(ctx context.Context, run domain.Run, attempt int, target dom
 		return failure(err, target.Timeout)
 	}
 	defer resp.Body.Close()
-	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBody)); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if err != nil {
 		return failure(err, target.Timeout)
 	}
 
-	result := Result{StatusCode: resp.StatusCode, Outcome: classify(resp.StatusCode)}
+	result := Result{StatusCode: resp.StatusCode, Outcome: classify(resp.StatusCode), Headers: resp.Header, Body: body}
 	if result.Outcome != Success {
 		result.Error = fmt.Sprintf("target answered HTTP %d", resp.StatusCode)
 	}
@@ -125,12 +133,32 @@ func classify(status int) Outcome {
 
 func failure(err error, timeout time.Duration) Result {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return Result{Error: fmt.Sprintf("timed out after %v", timeout), Outcome: Temporary}
+		return Result{Error: fmt.Sprintf("timed out after %v", timeout), ErrorKind: "timeout", Outcome: Temporary}
 	}
 	// url.Error repeats the whole address, which may contain secrets
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
-	return Result{Error: err.Error(), Outcome: Temporary}
+	return Result{Error: err.Error(), ErrorKind: errorKind(err), Outcome: Temporary}
+}
+
+func errorKind(err error) string {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "refused"
+	case errors.As(err, &cert), errors.As(err, &record), errors.As(err, &alert):
+		return "tls"
+	case errors.As(err, &netErr) && netErr.Timeout(): // for example connecting took more than 5 s
+		return "timeout"
+	default:
+		return ""
+	}
 }

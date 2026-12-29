@@ -40,6 +40,10 @@ type Locks interface {
 	Hold(ctx context.Context, key string, ttl time.Duration) (release func(), ok bool, err error)
 }
 
+type History interface {
+	Record(ctx context.Context, task domain.Task, result executor.Result, took time.Duration) error
+}
+
 type Caller interface {
 	Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget) executor.Result
 }
@@ -49,13 +53,14 @@ type Worker struct {
 	queue       Queue
 	locks       Locks
 	caller      Caller
+	history     History
 	hosts       *executor.HostLimit
 	concurrency int
 	busy        atomic.Int32 // messages being handled now
 }
 
-func New(store Store, queue Queue, locks Locks, caller Caller, concurrency int) *Worker {
-	return &Worker{store: store, queue: queue, locks: locks, caller: caller, hosts: executor.NewHostLimit(), concurrency: concurrency}
+func New(store Store, queue Queue, locks Locks, caller Caller, history History, concurrency int) *Worker {
+	return &Worker{store: store, queue: queue, locks: locks, caller: caller, history: history, hosts: executor.NewHostLimit(), concurrency: concurrency}
 }
 
 // Run works until ctx is cancelled. Then it stops fetching and gives calls in flight up to 25 s to finish.

@@ -17,6 +17,7 @@ import (
 	"epochly/internal/api"
 	"epochly/internal/clock"
 	"epochly/internal/config"
+	"epochly/internal/history"
 	"epochly/internal/store/postgres"
 )
 
@@ -35,6 +36,9 @@ func run() error {
 	if cfg.DevAPIKey == "" {
 		return errors.New("DEV_API_KEY is required")
 	}
+	if cfg.MongoURI == "" {
+		return errors.New("MONGO_URI is required")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -48,9 +52,15 @@ func run() error {
 		return fmt.Errorf("database ping: %w", err)
 	}
 
+	attempts, err := history.New(cfg.MongoURI)
+	if err != nil {
+		return err
+	}
+	defer attempts.Close()
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewHandler(postgres.NewJobRepo(pool), postgres.NewRunRepo(pool), clock.RealClock{}, cfg.DevAPIKey),
+		Handler:           api.NewHandler(postgres.NewJobRepo(pool), postgres.NewRunRepo(pool), attempts, clock.RealClock{}, cfg.DevAPIKey),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 	}
