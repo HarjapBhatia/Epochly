@@ -7,7 +7,7 @@ RETURNING *;
 
 -- name: DueJobs :many
 -- SKIP LOCKED: another scheduler's jobs are passed over, not waited for
-SELECT * FROM jobs
+SELECT sqlc.embed(jobs), now()::timestamptz AS db_now FROM jobs
 WHERE status = 'active' AND next_run_at <= now()
 ORDER BY next_run_at
 LIMIT @batch_size
@@ -23,9 +23,11 @@ UPDATE jobs SET status = @status, next_run_at = @next_run_at
 WHERE id = @id;
 
 -- name: TakeWaitingRuns :many
+-- a run still QUEUED after 30 s was taken by a scheduler that died before starting it
 WITH waiting AS MATERIALIZED (
     SELECT id FROM runs
-    WHERE status = 'SCHEDULED'
+    WHERE status IN ('SCHEDULED', 'RETRYING')
+        OR (status = 'QUEUED' AND queued_at < now() - interval '30 seconds')
     ORDER BY created_at
     LIMIT @max_runs
     FOR UPDATE SKIP LOCKED
@@ -42,5 +44,17 @@ WHERE id = @id AND status = 'QUEUED'
 RETURNING attempts, started_at;
 
 -- name: FinishRun :execrows
+-- the attempt must match too: a call that was given up as stuck must not end its replacement
 UPDATE runs SET status = @status, last_status_code = @last_status_code, last_error = @last_error, finished_at = now()
-WHERE id = @id AND status = 'RUNNING';
+WHERE id = @id AND status = 'RUNNING' AND attempts = @attempt;
+
+-- name: SweepStuckRuns :execrows
+-- a call can't outlive its timeout, so 5 minutes past it nobody is working on the run any more
+UPDATE runs SET
+    status = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN 'RETRYING' ELSE 'FAILED' END,
+    finished_at = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN NULL ELSE now() END,
+    last_status_code = NULL,
+    last_error = 'the scheduler stopped during the call'
+FROM jobs
+WHERE jobs.id = runs.job_id AND runs.status = 'RUNNING'
+    AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes';

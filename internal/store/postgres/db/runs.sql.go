@@ -46,46 +46,52 @@ func (q *Queries) CreateRunNow(ctx context.Context, arg CreateRunNowParams) (Run
 }
 
 const dueJobs = `-- name: DueJobs :many
-SELECT id, user_id, name, schedule_kind, schedule_text, timezone, target_method, target_url, target_headers, target_body, timeout_ms, retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy, missed_policy, signing_secret, status, next_run_at, version, created_at, updated_at FROM jobs
+SELECT jobs.id, jobs.user_id, jobs.name, jobs.schedule_kind, jobs.schedule_text, jobs.timezone, jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms, jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms, jobs.overlap_policy, jobs.missed_policy, jobs.signing_secret, jobs.status, jobs.next_run_at, jobs.version, jobs.created_at, jobs.updated_at, now()::timestamptz AS db_now FROM jobs
 WHERE status = 'active' AND next_run_at <= now()
 ORDER BY next_run_at
 LIMIT $1
 FOR UPDATE SKIP LOCKED
 `
 
+type DueJobsRow struct {
+	Job   Job
+	DbNow time.Time
+}
+
 // SKIP LOCKED: another scheduler's jobs are passed over, not waited for
-func (q *Queries) DueJobs(ctx context.Context, batchSize int32) ([]Job, error) {
+func (q *Queries) DueJobs(ctx context.Context, batchSize int32) ([]DueJobsRow, error) {
 	rows, err := q.db.Query(ctx, dueJobs, batchSize)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Job
+	var items []DueJobsRow
 	for rows.Next() {
-		var i Job
+		var i DueJobsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.Name,
-			&i.ScheduleKind,
-			&i.ScheduleText,
-			&i.Timezone,
-			&i.TargetMethod,
-			&i.TargetUrl,
-			&i.TargetHeaders,
-			&i.TargetBody,
-			&i.TimeoutMs,
-			&i.RetryMaxAttempts,
-			&i.RetryBaseMs,
-			&i.RetryMaxMs,
-			&i.OverlapPolicy,
-			&i.MissedPolicy,
-			&i.SigningSecret,
-			&i.Status,
-			&i.NextRunAt,
-			&i.Version,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Job.ID,
+			&i.Job.UserID,
+			&i.Job.Name,
+			&i.Job.ScheduleKind,
+			&i.Job.ScheduleText,
+			&i.Job.Timezone,
+			&i.Job.TargetMethod,
+			&i.Job.TargetUrl,
+			&i.Job.TargetHeaders,
+			&i.Job.TargetBody,
+			&i.Job.TimeoutMs,
+			&i.Job.RetryMaxAttempts,
+			&i.Job.RetryBaseMs,
+			&i.Job.RetryMaxMs,
+			&i.Job.OverlapPolicy,
+			&i.Job.MissedPolicy,
+			&i.Job.SigningSecret,
+			&i.Job.Status,
+			&i.Job.NextRunAt,
+			&i.Job.Version,
+			&i.Job.CreatedAt,
+			&i.Job.UpdatedAt,
+			&i.DbNow,
 		); err != nil {
 			return nil, err
 		}
@@ -99,7 +105,7 @@ func (q *Queries) DueJobs(ctx context.Context, batchSize int32) ([]Job, error) {
 
 const finishRun = `-- name: FinishRun :execrows
 UPDATE runs SET status = $1, last_status_code = $2, last_error = $3, finished_at = now()
-WHERE id = $4 AND status = 'RUNNING'
+WHERE id = $4 AND status = 'RUNNING' AND attempts = $5
 `
 
 type FinishRunParams struct {
@@ -107,14 +113,17 @@ type FinishRunParams struct {
 	LastStatusCode pgtype.Int4
 	LastError      pgtype.Text
 	ID             string
+	Attempt        int32
 }
 
+// the attempt must match too: a call that was given up as stuck must not end its replacement
 func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) (int64, error) {
 	result, err := q.db.Exec(ctx, finishRun,
 		arg.Status,
 		arg.LastStatusCode,
 		arg.LastError,
 		arg.ID,
+		arg.Attempt,
 	)
 	if err != nil {
 		return 0, err
@@ -140,10 +149,31 @@ func (q *Queries) StartRun(ctx context.Context, id string) (StartRunRow, error) 
 	return i, err
 }
 
+const sweepStuckRuns = `-- name: SweepStuckRuns :execrows
+UPDATE runs SET
+    status = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN 'RETRYING' ELSE 'FAILED' END,
+    finished_at = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN NULL ELSE now() END,
+    last_status_code = NULL,
+    last_error = 'the scheduler stopped during the call'
+FROM jobs
+WHERE jobs.id = runs.job_id AND runs.status = 'RUNNING'
+    AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes'
+`
+
+// a call can't outlive its timeout, so 5 minutes past it nobody is working on the run any more
+func (q *Queries) SweepStuckRuns(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, sweepStuckRuns)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const takeWaitingRuns = `-- name: TakeWaitingRuns :many
 WITH waiting AS MATERIALIZED (
     SELECT id FROM runs
-    WHERE status = 'SCHEDULED'
+    WHERE status IN ('SCHEDULED', 'RETRYING')
+        OR (status = 'QUEUED' AND queued_at < now() - interval '30 seconds')
     ORDER BY created_at
     LIMIT $1
     FOR UPDATE SKIP LOCKED
@@ -167,6 +197,7 @@ type TakeWaitingRunsRow struct {
 	TimeoutMs     int32
 }
 
+// a run still QUEUED after 30 s was taken by a scheduler that died before starting it
 func (q *Queries) TakeWaitingRuns(ctx context.Context, maxRuns int32) ([]TakeWaitingRunsRow, error) {
 	rows, err := q.db.Query(ctx, takeWaitingRuns, maxRuns)
 	if err != nil {

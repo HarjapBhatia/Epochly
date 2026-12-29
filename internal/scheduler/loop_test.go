@@ -44,7 +44,9 @@ func (f *fake) TakeWaiting(_ context.Context, limit int) ([]domain.Task, error) 
 
 func (f *fake) Start(context.Context, string) (int, time.Time, error) { return 1, time.Now(), nil }
 
-func (f *fake) Finish(_ context.Context, id string, status domain.RunStatus, _ int, _ string) error {
+func (f *fake) SweepStuck(context.Context) (int, error) { return 0, nil }
+
+func (f *fake) Finish(_ context.Context, id string, _ int, status domain.RunStatus, _ int, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.finished[id] = status

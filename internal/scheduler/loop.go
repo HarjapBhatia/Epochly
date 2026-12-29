@@ -21,7 +21,8 @@ type Store interface {
 	ClaimDue(ctx context.Context, limit int) (int, error)
 	TakeWaiting(ctx context.Context, limit int) ([]domain.Task, error)
 	Start(ctx context.Context, runID string) (attempt int, startedAt time.Time, err error)
-	Finish(ctx context.Context, runID string, status domain.RunStatus, statusCode int, errText string) error
+	Finish(ctx context.Context, runID string, attempt int, status domain.RunStatus, statusCode int, errText string) error
+	SweepStuck(ctx context.Context) (int, error)
 }
 
 type Caller interface {
@@ -50,6 +51,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	var loops sync.WaitGroup
 	loops.Go(func() { s.claimLoop(ctx) })
 	loops.Go(func() { s.dispatchLoop(ctx) })
+	loops.Go(func() { s.sweepLoop(ctx) })
 	loops.Wait()
 
 	done := make(chan struct{})
@@ -135,7 +137,7 @@ func (s *Scheduler) execute(ctx context.Context, task domain.Task) {
 	}
 	finishCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	if err := s.store.Finish(finishCtx, run.ID, status, result.StatusCode, result.Error); err != nil {
+	if err := s.store.Finish(finishCtx, run.ID, attempt, status, result.StatusCode, result.Error); err != nil {
 		log.Error("record result", "status", status, "error", err)
 		return
 	}

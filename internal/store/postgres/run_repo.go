@@ -43,7 +43,7 @@ func (r *RunRepo) CreateNow(ctx context.Context, userID, jobID string) (*domain.
 	}, nil
 }
 
-// ClaimDue creates one run for each due job and moves the job to its next slot.
+// ClaimDue creates the runs of all due jobs and moves each job to its next future slot.
 // Both happen in one transaction: after a crash either all of it is saved or none.
 // It returns how many jobs were due, at most limit.
 func (r *RunRepo) ClaimDue(ctx context.Context, limit int) (int, error) {
@@ -59,19 +59,19 @@ func (r *RunRepo) ClaimDue(ctx context.Context, limit int) (int, error) {
 		var runs []db.CreateRunParams
 		var moves []db.AdvanceJobParams
 		for _, row := range rows {
-			job, err := toDomain(row)
+			job, err := toDomain(row.Job)
 			if err != nil {
 				// one unreadable job must not block all the others
-				slog.Error("job marked invalid", "job_id", row.ID, "error", err)
-				moves = append(moves, db.AdvanceJobParams{ID: row.ID, Status: string(domain.JobInvalid)})
+				slog.Error("job marked invalid", "job_id", row.Job.ID, "error", err)
+				moves = append(moves, db.AdvanceJobParams{ID: row.Job.ID, Status: string(domain.JobInvalid)})
 				continue
 			}
 
-			slot := job.NextRunAt
-			runs = append(runs, db.CreateRunParams{ID: uuid.NewV7().String(), JobID: job.ID, ScheduledFor: slot})
-
-			// from the slot, not from now, so a late scheduler never shifts the schedule
-			next, ok := job.Schedule.Next(slot)
+			// the database's clock decides, so all schedulers agree
+			slots, next, ok := domain.DueSlots(job.Schedule, job.Missed, job.NextRunAt, row.DbNow)
+			for _, slot := range slots {
+				runs = append(runs, db.CreateRunParams{ID: uuid.NewV7().String(), JobID: job.ID, ScheduledFor: slot})
+			}
 			status := domain.JobActive
 			if !ok {
 				status = domain.JobCompleted
@@ -134,10 +134,11 @@ func (r *RunRepo) Start(ctx context.Context, runID string) (attempt int, started
 	return int(row.Attempts), row.StartedAt.UTC(), nil
 }
 
-// Finish records how a running run ended. A zero statusCode means there was no answer.
-func (r *RunRepo) Finish(ctx context.Context, runID string, status domain.RunStatus, statusCode int, errText string) error {
+// Finish records how one attempt of a running run ended. A zero statusCode means there was no answer.
+func (r *RunRepo) Finish(ctx context.Context, runID string, attempt int, status domain.RunStatus, statusCode int, errText string) error {
 	n, err := r.q.FinishRun(ctx, db.FinishRunParams{
 		ID:             runID,
+		Attempt:        int32(attempt),
 		Status:         string(status),
 		LastStatusCode: pgtype.Int4{Int32: int32(statusCode), Valid: statusCode != 0},
 		LastError:      pgtype.Text{String: errText, Valid: errText != ""},
@@ -146,9 +147,19 @@ func (r *RunRepo) Finish(ctx context.Context, runID string, status domain.RunSta
 		return fmt.Errorf("finish run: %w", err)
 	}
 	if n == 0 {
-		return fmt.Errorf("finish run %s: it was not running", runID)
+		return fmt.Errorf("finish run %s: attempt %d is no longer the running one", runID, attempt)
 	}
 	return nil
+}
+
+// SweepStuck releases runs whose scheduler died during the call: they are retried,
+// or marked failed when no attempts are left. It returns how many there were.
+func (r *RunRepo) SweepStuck(ctx context.Context) (int, error) {
+	n, err := r.q.SweepStuckRuns(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("sweep stuck runs: %w", err)
+	}
+	return int(n), nil
 }
 
 // both generated batch types have this method
