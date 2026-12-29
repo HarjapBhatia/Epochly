@@ -1,0 +1,131 @@
+// Package worker takes runs from the queue and calls their targets.
+package worker
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"epochly/internal/domain"
+	"epochly/internal/executor"
+	"epochly/internal/queue"
+)
+
+const (
+	reclaimEvery  = 30 * time.Second
+	ioTimeout     = 10 * time.Second // for Postgres and Valkey
+	shutdownGrace = 25 * time.Second
+)
+
+type Store interface {
+	Start(ctx context.Context, runID string) (*domain.Task, error)
+	State(ctx context.Context, runID string) (domain.RunStatus, time.Time, error)
+	Finish(ctx context.Context, runID string, attempt int, status domain.RunStatus, statusCode int, errText string) error
+	Retry(ctx context.Context, runID string, attempt int, delay time.Duration, statusCode int, errText string) (domain.RunStatus, time.Time, error)
+}
+
+type Queue interface {
+	Read(ctx context.Context) ([]queue.Message, error)
+	Reclaim(ctx context.Context) ([]queue.Message, error)
+	Ack(ctx context.Context, messageID string) error
+	RetryAt(ctx context.Context, runID string, at time.Time) error
+	Bury(ctx context.Context, runIDs []string) error
+}
+
+type Caller interface {
+	Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget) executor.Result
+}
+
+type Worker struct {
+	store       Store
+	queue       Queue
+	caller      Caller
+	concurrency int
+}
+
+func New(store Store, queue Queue, caller Caller, concurrency int) *Worker {
+	return &Worker{store: store, queue: queue, caller: caller, concurrency: concurrency}
+}
+
+// Run works until ctx is cancelled, then gives calls in flight a chance to finish.
+func (w *Worker) Run(ctx context.Context) {
+	// no buffer: messages wait in Valkey, where other workers can take them, not in here
+	messages := make(chan queue.Message)
+
+	var fetchers, pool sync.WaitGroup
+	fetchers.Go(func() { w.fetchLoop(ctx, messages) })
+	fetchers.Go(func() { w.reclaimLoop(ctx, messages) })
+	for range w.concurrency {
+		pool.Go(func() {
+			for msg := range messages {
+				// not cancelled by shutdown: a started call must be able to finish
+				w.handle(context.WithoutCancel(ctx), msg)
+			}
+		})
+	}
+
+	fetchers.Wait()
+	close(messages)
+
+	done := make(chan struct{})
+	go func() {
+		pool.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(shutdownGrace):
+		slog.Warn("stopping with calls still in flight, another worker will repeat them")
+	}
+}
+
+func (w *Worker) fetchLoop(ctx context.Context, out chan<- queue.Message) {
+	for ctx.Err() == nil {
+		// not cancelled by shutdown: Valkey could hand messages to a read nobody waits for. It lasts 2 s at most.
+		messages, err := w.queue.Read(context.WithoutCancel(ctx))
+		if err != nil {
+			slog.Error("fetch", "error", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second): // don't hammer a queue that is down
+			}
+			continue
+		}
+		deliver(ctx, messages, out)
+	}
+}
+
+// reclaimLoop rescues messages of workers that died.
+func (w *Worker) reclaimLoop(ctx context.Context, out chan<- queue.Message) {
+	ticker := time.NewTicker(reclaimEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		reclaimCtx, cancel := context.WithTimeout(ctx, ioTimeout)
+		messages, err := w.queue.Reclaim(reclaimCtx)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("reclaim", "error", err)
+			}
+			continue
+		}
+		deliver(ctx, messages, out)
+	}
+}
+
+// deliver blocks while the pool is busy. After shutdown the rest is left for other workers to reclaim.
+func deliver(ctx context.Context, messages []queue.Message, out chan<- queue.Message) {
+	for _, msg := range messages {
+		select {
+		case <-ctx.Done():
+			return
+		case out <- msg:
+		}
+	}
+}

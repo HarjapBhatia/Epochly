@@ -1,0 +1,59 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"epochly/internal/config"
+	"epochly/internal/executor"
+	"epochly/internal/queue"
+	"epochly/internal/store/postgres"
+	"epochly/internal/worker"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("worker stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.ValkeyAddr == "" {
+		return errors.New("VALKEY_ADDR is required")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("database config: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		return fmt.Errorf("database ping: %w", err)
+	}
+
+	q, err := queue.New(ctx, cfg.ValkeyAddr)
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+
+	slog.Info("worker running", "concurrency", cfg.WorkerConcurrency)
+	worker.New(postgres.NewRunRepo(pool), q, executor.NewHTTP(), cfg.WorkerConcurrency).Run(ctx)
+	slog.Info("worker stopped")
+	return nil
+}

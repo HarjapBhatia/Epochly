@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,13 +19,14 @@ import (
 const (
 	maxRedirects    = 3
 	maxResponseBody = 64 * 1024
+	maxRetryAfter   = 24 * time.Hour // the longest delay a job may have, too
 )
 
 type Outcome string
 
 const (
 	Success   Outcome = "success"
-	Temporary Outcome = "temporary" // worth retrying (from stage 7)
+	Temporary Outcome = "temporary" // worth retrying
 	Permanent Outcome = "permanent" // the request itself is wrong, a retry can't help
 )
 
@@ -32,6 +34,7 @@ type Result struct {
 	StatusCode int    // 0 when there was no answer
 	Error      string // empty on success
 	Outcome    Outcome
+	RetryAfter time.Duration // the target asked to wait at least this long
 }
 
 // HTTP is safe for many goroutines; share one so connections are reused.
@@ -92,7 +95,21 @@ func (h *HTTP) Call(ctx context.Context, run domain.Run, attempt int, target dom
 	if result.Outcome != Success {
 		result.Error = fmt.Sprintf("target answered HTTP %d", resp.StatusCode)
 	}
+	if result.Outcome == Temporary {
+		result.RetryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
+	}
 	return result
+}
+
+// retryAfter reads both forms the HTTP standard allows: a number of seconds, or a date.
+func retryAfter(header string, now time.Time) time.Duration {
+	var wait time.Duration
+	if seconds, err := strconv.Atoi(header); err == nil {
+		wait = time.Duration(min(seconds, int(maxRetryAfter/time.Second))) * time.Second
+	} else if at, err := http.ParseTime(header); err == nil {
+		wait = at.Sub(now)
+	}
+	return min(max(wait, 0), maxRetryAfter)
 }
 
 func classify(status int) Outcome {

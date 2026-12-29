@@ -15,15 +15,16 @@ const (
 	RunRunning   RunStatus = "RUNNING"
 	RunSucceeded RunStatus = "SUCCEEDED"
 	RunRetrying  RunStatus = "RETRYING"
-	RunFailed    RunStatus = "FAILED"
+	RunFailed    RunStatus = "FAILED" // can't succeed, not retried
+	RunDead      RunStatus = "DEAD"   // every allowed attempt failed
 )
 
 // the only place that says which status changes are legal
 var allowedTransitions = map[RunStatus][]RunStatus{
 	RunScheduled: {RunQueued, RunSkipped},
 	RunQueued:    {RunRunning, RunSkipped},
-	RunRunning:   {RunSucceeded, RunRetrying, RunFailed},
-	RunRetrying:  {RunQueued},
+	RunRunning:   {RunSucceeded, RunRetrying, RunFailed, RunDead},
+	RunRetrying:  {RunQueued, RunSkipped},
 }
 
 type Run struct {
@@ -33,10 +34,13 @@ type Run struct {
 	Status       RunStatus
 }
 
-// Task is a run together with what to call.
+// Task is one started attempt of a run, with everything a worker needs.
 type Task struct {
-	Run    Run
-	Target HTTPTarget
+	Run       Run
+	Attempt   int // 1, 2, 3...
+	StartedAt time.Time
+	Target    HTTPTarget
+	Retry     RetryPolicy
 }
 
 func (r *Run) Transition(to RunStatus) error {

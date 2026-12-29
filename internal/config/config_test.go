@@ -25,3 +25,14 @@ func TestLoadNeedsDatabaseURL(t *testing.T) {
 		t.Error("expected an error when DATABASE_URL is missing")
 	}
 }
+
+func TestLoadWorkerConcurrency(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	for value, want := range map[string]int{"": 50, "8": 8, "0": 0, "many": 0} {
+		t.Setenv("WORKER_CONCURRENCY", value)
+		cfg, err := Load()
+		if cfg.WorkerConcurrency != want || (err != nil) != (want == 0) {
+			t.Errorf("%q: got %d, error %v", value, cfg.WorkerConcurrency, err)
+		}
+	}
+}

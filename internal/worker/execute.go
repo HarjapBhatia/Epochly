@@ -1,0 +1,103 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+
+	"epochly/internal/domain"
+	"epochly/internal/queue"
+)
+
+// handle executes one message and acks it only after the outcome is saved.
+// A message that is not acked comes back after a minute, so a failure here loses nothing.
+func (w *Worker) handle(ctx context.Context, msg queue.Message) {
+	log := slog.With("run_id", msg.RunID)
+
+	startCtx, cancel := context.WithTimeout(ctx, ioTimeout)
+	defer cancel()
+	task, err := w.store.Start(startCtx, msg.RunID)
+	if err != nil {
+		log.Error("start run", "error", err)
+		return
+	}
+
+	var done bool
+	if task == nil {
+		done, err = w.settle(startCtx, msg.RunID)
+	} else {
+		done, err = true, w.execute(ctx, *task)
+	}
+	if err != nil {
+		log.Error("execute run", "error", err)
+		return
+	}
+	if !done {
+		return
+	}
+
+	ackCtx, cancel := context.WithTimeout(ctx, ioTimeout)
+	defer cancel()
+	if err := w.queue.Ack(ackCtx, msg.ID); err != nil {
+		log.Error("execute run", "error", err)
+	}
+}
+
+// settle deals with a run that can't start now. It reports whether its message is no longer needed.
+func (w *Worker) settle(ctx context.Context, runID string) (done bool, err error) {
+	status, retryAt, err := w.store.State(ctx, runID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch status {
+	case domain.RunSucceeded, domain.RunFailed, domain.RunDead, domain.RunSkipped:
+		return true, nil // an old copy of the message
+	case domain.RunRetrying:
+		// too early, or its worker died between saving the retry and adding it to the retry set
+		return true, w.queue.RetryAt(ctx, runID, retryAt)
+	default:
+		return false, nil // another worker is on it; keep the message in case that one dies
+	}
+}
+
+func (w *Worker) execute(ctx context.Context, task domain.Task) error {
+	run := task.Run
+	result := w.caller.Call(ctx, run, task.Attempt, task.Target)
+	status, delay := nextStatus(result, task.Retry, task.Attempt, rand.Int64N)
+	if err := run.Transition(status); err != nil {
+		return err
+	}
+
+	saveCtx, cancel := context.WithTimeout(ctx, ioTimeout)
+	defer cancel()
+	if status == domain.RunRetrying {
+		saved, retryAt, err := w.store.Retry(saveCtx, run.ID, task.Attempt, delay, result.StatusCode, result.Error)
+		if err != nil {
+			return err
+		}
+		status = saved
+		if saved == domain.RunRetrying {
+			if err := w.queue.RetryAt(saveCtx, run.ID, retryAt); err != nil {
+				return err
+			}
+		}
+	} else if err := w.store.Finish(saveCtx, run.ID, task.Attempt, status, result.StatusCode, result.Error); err != nil {
+		return fmt.Errorf("%s: %w", status, err)
+	}
+
+	slog.Info("attempt finished", "run_id", run.ID, "job_id", run.JobID, "status", status, "attempt", task.Attempt,
+		"http_status", result.StatusCode, "error", result.Error, "retry_in", delay, "lag", task.StartedAt.Sub(run.ScheduledFor))
+
+	if status == domain.RunDead {
+		// the run is already saved as DEAD, so a missing list entry is not worth repeating the call for
+		if err := w.queue.Bury(saveCtx, []string{run.ID}); err != nil {
+			slog.Error("dead run", "run_id", run.ID, "error", err)
+		}
+	}
+	return nil
+}

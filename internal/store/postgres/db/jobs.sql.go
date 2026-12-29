@@ -194,12 +194,22 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 }
 
 const setJobStatus = `-- name: SetJobStatus :one
+WITH skipped AS (
+    UPDATE runs SET
+        status = 'SKIPPED',
+        finished_at = now(),
+        last_error = coalesce(runs.last_error, 'the job was paused or deleted')
+    FROM jobs
+    WHERE jobs.id = $3 AND jobs.user_id = $4 AND runs.job_id = jobs.id
+        AND $1::text IN ('paused', 'deleted')
+        AND runs.status IN ('SCHEDULED', 'QUEUED', 'RETRYING')
+)
 UPDATE jobs SET
-    status = $1,
+    status = $1::text,
     next_run_at = $2,
     version = version + 1,
     updated_at = now()
-WHERE id = $3 AND user_id = $4 AND status <> 'deleted'
+WHERE jobs.id = $3 AND jobs.user_id = $4 AND jobs.status <> 'deleted'
 RETURNING id, user_id, name, schedule_kind, schedule_text, timezone, target_method, target_url, target_headers, target_body, timeout_ms, retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy, missed_policy, signing_secret, status, next_run_at, version, created_at, updated_at
 `
 
@@ -210,6 +220,7 @@ type SetJobStatusParams struct {
 	UserID    string
 }
 
+// pausing or deleting also skips the job's runs that are waiting to start or retry
 func (q *Queries) SetJobStatus(ctx context.Context, arg SetJobStatusParams) (Job, error) {
 	row := q.db.QueryRow(ctx, setJobStatus,
 		arg.Status,

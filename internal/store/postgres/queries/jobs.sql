@@ -51,10 +51,21 @@ WHERE id = @id AND user_id = @user_id AND status <> 'deleted' AND version = @ver
 RETURNING *;
 
 -- name: SetJobStatus :one
+-- pausing or deleting also skips the job's runs that are waiting to start or retry
+WITH skipped AS (
+    UPDATE runs SET
+        status = 'SKIPPED',
+        finished_at = now(),
+        last_error = coalesce(runs.last_error, 'the job was paused or deleted')
+    FROM jobs
+    WHERE jobs.id = @id AND jobs.user_id = @user_id AND runs.job_id = jobs.id
+        AND @status::text IN ('paused', 'deleted')
+        AND runs.status IN ('SCHEDULED', 'QUEUED', 'RETRYING')
+)
 UPDATE jobs SET
-    status = @status,
+    status = @status::text,
     next_run_at = @next_run_at,
     version = version + 1,
     updated_at = now()
-WHERE id = @id AND user_id = @user_id AND status <> 'deleted'
+WHERE jobs.id = @id AND jobs.user_id = @user_id AND jobs.status <> 'deleted'
 RETURNING *;

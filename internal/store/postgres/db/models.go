@@ -57,6 +57,7 @@ type Run struct {
 	QueuedAt       *time.Time
 	StartedAt      *time.Time
 	FinishedAt     *time.Time
+	RetryAt        *time.Time
 }
 
 type User struct {

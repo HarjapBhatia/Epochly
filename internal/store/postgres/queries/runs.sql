@@ -22,39 +22,106 @@ ON CONFLICT (job_id, scheduled_for) DO NOTHING;
 UPDATE jobs SET status = @status, next_run_at = @next_run_at
 WHERE id = @id;
 
--- name: TakeWaitingRuns :many
--- a run still QUEUED after 30 s was taken by a scheduler that died before starting it
-WITH waiting AS MATERIALIZED (
+-- name: QueueNewRuns :many
+UPDATE runs SET status = 'QUEUED', queued_at = now()
+WHERE id IN (
     SELECT id FROM runs
-    WHERE status IN ('SCHEDULED', 'RETRYING')
-        OR (status = 'QUEUED' AND queued_at < now() - interval '30 seconds')
+    WHERE status = 'SCHEDULED'
     ORDER BY created_at
     LIMIT @max_runs
     FOR UPDATE SKIP LOCKED
 )
+RETURNING id;
+
+-- name: QueueRetries :exec
+-- records that these runs went from the retry set to the stream; a worker may already have started one
 UPDATE runs SET status = 'QUEUED', queued_at = now()
-FROM waiting, jobs
-WHERE runs.id = waiting.id AND jobs.id = runs.job_id
-RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status,
-    jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms;
+WHERE id IN (
+    SELECT id FROM runs
+    WHERE id = ANY(@ids::uuid[]) AND status = 'RETRYING' AND retry_at <= now()
+    FOR UPDATE SKIP LOCKED
+);
+
+-- name: RequeueLostRuns :many
+-- runs whose message must be gone: nothing has happened for 5 minutes longer than it could take
+UPDATE runs SET
+    status = 'QUEUED',
+    queued_at = now(),
+    last_error = CASE WHEN status = 'RUNNING' THEN 'the worker stopped during the call' ELSE last_error END
+WHERE id IN (
+    SELECT runs.id FROM runs JOIN jobs ON jobs.id = runs.job_id
+    WHERE (runs.status = 'QUEUED'
+            AND runs.queued_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes')
+        OR (runs.status = 'RETRYING' AND runs.retry_at < now() - interval '5 minutes')
+        OR (runs.status = 'RUNNING' AND runs.attempts < jobs.retry_max_attempts
+            AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes')
+    LIMIT @max_runs
+    FOR UPDATE OF runs SKIP LOCKED
+)
+RETURNING id;
+
+-- name: BuryLostRuns :many
+-- the same, for runs that have no attempts left
+UPDATE runs SET
+    status = 'DEAD',
+    finished_at = now(),
+    last_status_code = NULL,
+    last_error = 'the worker stopped during the call'
+WHERE id IN (
+    SELECT runs.id FROM runs JOIN jobs ON jobs.id = runs.job_id
+    WHERE runs.status = 'RUNNING' AND runs.attempts >= jobs.retry_max_attempts
+        AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes'
+    LIMIT @max_runs
+    FOR UPDATE OF runs SKIP LOCKED
+)
+RETURNING id;
 
 -- name: StartRun :one
-UPDATE runs SET status = 'RUNNING', attempts = attempts + 1, started_at = now()
-WHERE id = @id AND status = 'QUEUED'
-RETURNING attempts, started_at;
+-- SCHEDULED: the scheduler sent the message but has not committed QUEUED yet; this waits for it.
+-- RUNNING: takes over from a worker that died, once its call must have timed out.
+UPDATE runs SET
+    status = 'RUNNING',
+    attempts = runs.attempts + 1,
+    queued_at = coalesce(runs.queued_at, now()),
+    started_at = now(),
+    retry_at = NULL
+FROM jobs
+WHERE runs.id = @id AND jobs.id = runs.job_id
+    AND jobs.status NOT IN ('paused', 'deleted')
+    AND (runs.status IN ('SCHEDULED', 'QUEUED')
+        OR (runs.status = 'RETRYING' AND runs.retry_at <= now())
+        OR (runs.status = 'RUNNING' AND runs.attempts < jobs.retry_max_attempts
+            AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '15 seconds'))
+RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at,
+    jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms,
+    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms;
+
+-- name: SkipStoppedRun :exec
+UPDATE runs SET
+    status = 'SKIPPED',
+    finished_at = now(),
+    last_error = coalesce(runs.last_error, 'the job was paused or deleted')
+FROM jobs
+WHERE runs.id = @id AND jobs.id = runs.job_id
+    AND jobs.status IN ('paused', 'deleted')
+    AND runs.status IN ('SCHEDULED', 'QUEUED', 'RETRYING');
+
+-- name: GetRunState :one
+SELECT status, retry_at FROM runs WHERE id = @id;
 
 -- name: FinishRun :execrows
 -- the attempt must match too: a call that was given up as stuck must not end its replacement
 UPDATE runs SET status = @status, last_status_code = @last_status_code, last_error = @last_error, finished_at = now()
 WHERE id = @id AND status = 'RUNNING' AND attempts = @attempt;
 
--- name: SweepStuckRuns :execrows
--- a call can't outlive its timeout, so 5 minutes past it nobody is working on the run any more
+-- name: RetryRun :one
+-- a job that was paused or deleted during the call gets no retry
 UPDATE runs SET
-    status = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN 'RETRYING' ELSE 'FAILED' END,
-    finished_at = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN NULL ELSE now() END,
-    last_status_code = NULL,
-    last_error = 'the scheduler stopped during the call'
+    status = CASE WHEN jobs.status IN ('paused', 'deleted') THEN 'SKIPPED' ELSE 'RETRYING' END,
+    finished_at = CASE WHEN jobs.status IN ('paused', 'deleted') THEN now() END,
+    retry_at = now() + interval '1 millisecond' * @delay_ms::bigint,
+    last_status_code = @last_status_code,
+    last_error = @last_error
 FROM jobs
-WHERE jobs.id = runs.job_id AND runs.status = 'RUNNING'
-    AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes';
+WHERE runs.id = @id AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = @attempt
+RETURNING runs.status, runs.retry_at;

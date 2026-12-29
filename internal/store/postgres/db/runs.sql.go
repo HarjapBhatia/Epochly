@@ -12,12 +12,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const buryLostRuns = `-- name: BuryLostRuns :many
+UPDATE runs SET
+    status = 'DEAD',
+    finished_at = now(),
+    last_status_code = NULL,
+    last_error = 'the worker stopped during the call'
+WHERE id IN (
+    SELECT runs.id FROM runs JOIN jobs ON jobs.id = runs.job_id
+    WHERE runs.status = 'RUNNING' AND runs.attempts >= jobs.retry_max_attempts
+        AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes'
+    LIMIT $1
+    FOR UPDATE OF runs SKIP LOCKED
+)
+RETURNING id
+`
+
+// the same, for runs that have no attempts left
+func (q *Queries) BuryLostRuns(ctx context.Context, maxRuns int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, buryLostRuns, maxRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createRunNow = `-- name: CreateRunNow :one
 INSERT INTO runs (id, job_id, scheduled_for)
 SELECT $1, jobs.id, now()
 FROM jobs
 WHERE jobs.id = $2 AND jobs.user_id = $3 AND jobs.status = 'active'
-RETURNING id, job_id, scheduled_for, status, attempts, last_status_code, last_error, created_at, queued_at, started_at, finished_at
+RETURNING id, job_id, scheduled_for, status, attempts, last_status_code, last_error, created_at, queued_at, started_at, finished_at, retry_at
 `
 
 type CreateRunNowParams struct {
@@ -41,6 +78,7 @@ func (q *Queries) CreateRunNow(ctx context.Context, arg CreateRunNowParams) (Run
 		&i.QueuedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.RetryAt,
 	)
 	return i, err
 }
@@ -131,99 +169,219 @@ func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const startRun = `-- name: StartRun :one
-UPDATE runs SET status = 'RUNNING', attempts = attempts + 1, started_at = now()
-WHERE id = $1 AND status = 'QUEUED'
-RETURNING attempts, started_at
+const getRunState = `-- name: GetRunState :one
+SELECT status, retry_at FROM runs WHERE id = $1
 `
 
-type StartRunRow struct {
-	Attempts  int32
-	StartedAt *time.Time
+type GetRunStateRow struct {
+	Status  string
+	RetryAt *time.Time
 }
 
-func (q *Queries) StartRun(ctx context.Context, id string) (StartRunRow, error) {
-	row := q.db.QueryRow(ctx, startRun, id)
-	var i StartRunRow
-	err := row.Scan(&i.Attempts, &i.StartedAt)
+func (q *Queries) GetRunState(ctx context.Context, id string) (GetRunStateRow, error) {
+	row := q.db.QueryRow(ctx, getRunState, id)
+	var i GetRunStateRow
+	err := row.Scan(&i.Status, &i.RetryAt)
 	return i, err
 }
 
-const sweepStuckRuns = `-- name: SweepStuckRuns :execrows
-UPDATE runs SET
-    status = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN 'RETRYING' ELSE 'FAILED' END,
-    finished_at = CASE WHEN runs.attempts < jobs.retry_max_attempts THEN NULL ELSE now() END,
-    last_status_code = NULL,
-    last_error = 'the scheduler stopped during the call'
-FROM jobs
-WHERE jobs.id = runs.job_id AND runs.status = 'RUNNING'
-    AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes'
-`
-
-// a call can't outlive its timeout, so 5 minutes past it nobody is working on the run any more
-func (q *Queries) SweepStuckRuns(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, sweepStuckRuns)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const takeWaitingRuns = `-- name: TakeWaitingRuns :many
-WITH waiting AS MATERIALIZED (
+const queueNewRuns = `-- name: QueueNewRuns :many
+UPDATE runs SET status = 'QUEUED', queued_at = now()
+WHERE id IN (
     SELECT id FROM runs
-    WHERE status IN ('SCHEDULED', 'RETRYING')
-        OR (status = 'QUEUED' AND queued_at < now() - interval '30 seconds')
+    WHERE status = 'SCHEDULED'
     ORDER BY created_at
     LIMIT $1
     FOR UPDATE SKIP LOCKED
 )
-UPDATE runs SET status = 'QUEUED', queued_at = now()
-FROM waiting, jobs
-WHERE runs.id = waiting.id AND jobs.id = runs.job_id
-RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status,
-    jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms
+RETURNING id
 `
 
-type TakeWaitingRunsRow struct {
-	ID            string
-	JobID         string
-	ScheduledFor  time.Time
-	Status        string
-	TargetMethod  string
-	TargetUrl     string
-	TargetHeaders []byte
-	TargetBody    string
-	TimeoutMs     int32
-}
-
-// a run still QUEUED after 30 s was taken by a scheduler that died before starting it
-func (q *Queries) TakeWaitingRuns(ctx context.Context, maxRuns int32) ([]TakeWaitingRunsRow, error) {
-	rows, err := q.db.Query(ctx, takeWaitingRuns, maxRuns)
+func (q *Queries) QueueNewRuns(ctx context.Context, maxRuns int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, queueNewRuns, maxRuns)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TakeWaitingRunsRow
+	var items []string
 	for rows.Next() {
-		var i TakeWaitingRunsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.JobID,
-			&i.ScheduledFor,
-			&i.Status,
-			&i.TargetMethod,
-			&i.TargetUrl,
-			&i.TargetHeaders,
-			&i.TargetBody,
-			&i.TimeoutMs,
-		); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+const queueRetries = `-- name: QueueRetries :exec
+UPDATE runs SET status = 'QUEUED', queued_at = now()
+WHERE id IN (
+    SELECT id FROM runs
+    WHERE id = ANY($1::uuid[]) AND status = 'RETRYING' AND retry_at <= now()
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+// records that these runs went from the retry set to the stream; a worker may already have started one
+func (q *Queries) QueueRetries(ctx context.Context, ids []string) error {
+	_, err := q.db.Exec(ctx, queueRetries, ids)
+	return err
+}
+
+const requeueLostRuns = `-- name: RequeueLostRuns :many
+UPDATE runs SET
+    status = 'QUEUED',
+    queued_at = now(),
+    last_error = CASE WHEN status = 'RUNNING' THEN 'the worker stopped during the call' ELSE last_error END
+WHERE id IN (
+    SELECT runs.id FROM runs JOIN jobs ON jobs.id = runs.job_id
+    WHERE (runs.status = 'QUEUED'
+            AND runs.queued_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes')
+        OR (runs.status = 'RETRYING' AND runs.retry_at < now() - interval '5 minutes')
+        OR (runs.status = 'RUNNING' AND runs.attempts < jobs.retry_max_attempts
+            AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '5 minutes')
+    LIMIT $1
+    FOR UPDATE OF runs SKIP LOCKED
+)
+RETURNING id
+`
+
+// runs whose message must be gone: nothing has happened for 5 minutes longer than it could take
+func (q *Queries) RequeueLostRuns(ctx context.Context, maxRuns int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, requeueLostRuns, maxRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const retryRun = `-- name: RetryRun :one
+UPDATE runs SET
+    status = CASE WHEN jobs.status IN ('paused', 'deleted') THEN 'SKIPPED' ELSE 'RETRYING' END,
+    finished_at = CASE WHEN jobs.status IN ('paused', 'deleted') THEN now() END,
+    retry_at = now() + interval '1 millisecond' * $1::bigint,
+    last_status_code = $2,
+    last_error = $3
+FROM jobs
+WHERE runs.id = $4 AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = $5
+RETURNING runs.status, runs.retry_at
+`
+
+type RetryRunParams struct {
+	DelayMs        int64
+	LastStatusCode pgtype.Int4
+	LastError      pgtype.Text
+	ID             string
+	Attempt        int32
+}
+
+type RetryRunRow struct {
+	Status  string
+	RetryAt *time.Time
+}
+
+// a job that was paused or deleted during the call gets no retry
+func (q *Queries) RetryRun(ctx context.Context, arg RetryRunParams) (RetryRunRow, error) {
+	row := q.db.QueryRow(ctx, retryRun,
+		arg.DelayMs,
+		arg.LastStatusCode,
+		arg.LastError,
+		arg.ID,
+		arg.Attempt,
+	)
+	var i RetryRunRow
+	err := row.Scan(&i.Status, &i.RetryAt)
+	return i, err
+}
+
+const skipStoppedRun = `-- name: SkipStoppedRun :exec
+UPDATE runs SET
+    status = 'SKIPPED',
+    finished_at = now(),
+    last_error = coalesce(runs.last_error, 'the job was paused or deleted')
+FROM jobs
+WHERE runs.id = $1 AND jobs.id = runs.job_id
+    AND jobs.status IN ('paused', 'deleted')
+    AND runs.status IN ('SCHEDULED', 'QUEUED', 'RETRYING')
+`
+
+func (q *Queries) SkipStoppedRun(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, skipStoppedRun, id)
+	return err
+}
+
+const startRun = `-- name: StartRun :one
+UPDATE runs SET
+    status = 'RUNNING',
+    attempts = runs.attempts + 1,
+    queued_at = coalesce(runs.queued_at, now()),
+    started_at = now(),
+    retry_at = NULL
+FROM jobs
+WHERE runs.id = $1 AND jobs.id = runs.job_id
+    AND jobs.status NOT IN ('paused', 'deleted')
+    AND (runs.status IN ('SCHEDULED', 'QUEUED')
+        OR (runs.status = 'RETRYING' AND runs.retry_at <= now())
+        OR (runs.status = 'RUNNING' AND runs.attempts < jobs.retry_max_attempts
+            AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '15 seconds'))
+RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at,
+    jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms,
+    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms
+`
+
+type StartRunRow struct {
+	ID               string
+	JobID            string
+	ScheduledFor     time.Time
+	Status           string
+	Attempts         int32
+	StartedAt        *time.Time
+	TargetMethod     string
+	TargetUrl        string
+	TargetHeaders    []byte
+	TargetBody       string
+	TimeoutMs        int32
+	RetryMaxAttempts int32
+	RetryBaseMs      int64
+	RetryMaxMs       int64
+}
+
+// SCHEDULED: the scheduler sent the message but has not committed QUEUED yet; this waits for it.
+// RUNNING: takes over from a worker that died, once its call must have timed out.
+func (q *Queries) StartRun(ctx context.Context, id string) (StartRunRow, error) {
+	row := q.db.QueryRow(ctx, startRun, id)
+	var i StartRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.JobID,
+		&i.ScheduledFor,
+		&i.Status,
+		&i.Attempts,
+		&i.StartedAt,
+		&i.TargetMethod,
+		&i.TargetUrl,
+		&i.TargetHeaders,
+		&i.TargetBody,
+		&i.TimeoutMs,
+		&i.RetryMaxAttempts,
+		&i.RetryBaseMs,
+		&i.RetryMaxMs,
+	)
+	return i, err
 }

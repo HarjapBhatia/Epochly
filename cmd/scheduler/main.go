@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"epochly/internal/config"
-	"epochly/internal/executor"
+	"epochly/internal/queue"
 	"epochly/internal/scheduler"
 	"epochly/internal/store/postgres"
 )
@@ -28,6 +29,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if cfg.ValkeyAddr == "" {
+		return errors.New("VALKEY_ADDR is required")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -41,8 +45,14 @@ func run() error {
 		return fmt.Errorf("database ping: %w", err)
 	}
 
+	q, err := queue.New(ctx, cfg.ValkeyAddr)
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+
 	slog.Info("scheduler running")
-	scheduler.New(postgres.NewRunRepo(pool), executor.NewHTTP()).Run(ctx)
+	scheduler.New(postgres.NewRunRepo(pool), q).Run(ctx)
 	slog.Info("scheduler stopped")
 	return nil
 }

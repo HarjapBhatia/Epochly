@@ -1,0 +1,271 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"epochly/internal/domain"
+	"epochly/internal/executor"
+	"epochly/internal/queue"
+)
+
+var later = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// fake is the store, the queue and the called server
+type fake struct {
+	mu sync.Mutex
+
+	messages []queue.Message
+	state    domain.RunStatus // set: Start refuses and State returns this
+	stopped  bool             // the job was paused during the call
+	saveErr  error
+	result   executor.Result
+	callTime time.Duration
+
+	calling, mostCalling int
+	saved                map[string]domain.RunStatus
+	acked, buried        []string
+	retries              map[string]time.Time
+}
+
+func newFake(messages int) *fake {
+	f := &fake{
+		result:  executor.Result{Outcome: executor.Success},
+		saved:   map[string]domain.RunStatus{},
+		retries: map[string]time.Time{},
+	}
+	for i := range messages {
+		f.messages = append(f.messages, queue.Message{ID: fmt.Sprintf("m%d", i), RunID: fmt.Sprint(i)})
+	}
+	return f
+}
+
+func (f *fake) Start(_ context.Context, id string) (*domain.Task, error) {
+	if f.state != "" {
+		return nil, nil
+	}
+	return &domain.Task{
+		Run:     domain.Run{ID: id, Status: domain.RunRunning},
+		Attempt: 1,
+		Retry:   domain.RetryPolicy{MaxAttempts: 2, BaseDelay: time.Second, MaxDelay: time.Second},
+	}, nil
+}
+
+func (f *fake) State(context.Context, string) (domain.RunStatus, time.Time, error) {
+	if f.state == "GONE" {
+		return "", time.Time{}, domain.ErrNotFound
+	}
+	return f.state, later, nil
+}
+
+func (f *fake) Finish(_ context.Context, id string, _ int, status domain.RunStatus, _ int, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.saveErr == nil {
+		f.saved[id] = status
+	}
+	return f.saveErr
+}
+
+func (f *fake) Retry(_ context.Context, id string, _ int, _ time.Duration, _ int, _ string) (domain.RunStatus, time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	status := domain.RunRetrying
+	if f.stopped {
+		status = domain.RunSkipped
+	}
+	if f.saveErr == nil {
+		f.saved[id] = status
+	}
+	return status, later, f.saveErr
+}
+
+func (f *fake) Read(context.Context) ([]queue.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.messages) == 0 {
+		time.Sleep(time.Millisecond)
+		return nil, nil
+	}
+	n := min(10, len(f.messages))
+	out := f.messages[:n]
+	f.messages = f.messages[n:]
+	return out, nil
+}
+
+func (f *fake) Reclaim(context.Context) ([]queue.Message, error) { return nil, nil }
+
+func (f *fake) Ack(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.acked = append(f.acked, id)
+	return nil
+}
+
+func (f *fake) RetryAt(_ context.Context, id string, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retries[id] = at
+	return nil
+}
+
+func (f *fake) Bury(_ context.Context, ids []string) error {
+	f.buried = append(f.buried, ids...)
+	return nil
+}
+
+func (f *fake) Call(ctx context.Context, _ domain.Run, _ int, _ domain.HTTPTarget) executor.Result {
+	f.mu.Lock()
+	f.calling++
+	f.mostCalling = max(f.mostCalling, f.calling)
+	f.mu.Unlock()
+
+	result := f.result
+	select {
+	case <-time.After(f.callTime):
+	case <-ctx.Done():
+		result = executor.Result{Outcome: executor.Temporary, Error: "cut off"}
+	}
+
+	f.mu.Lock()
+	f.calling--
+	f.mu.Unlock()
+	return result
+}
+
+func TestHandle(t *testing.T) {
+	temporary := executor.Result{Outcome: executor.Temporary}
+	cases := []struct {
+		name      string
+		setup     func(*fake)
+		wantSaved domain.RunStatus
+		wantAck   bool
+		wantRetry bool
+	}{
+		{"success", func(*fake) {}, domain.RunSucceeded, true, false},
+		{"permanent failure", func(f *fake) { f.result.Outcome = executor.Permanent }, domain.RunFailed, true, false},
+		{"temporary failure", func(f *fake) { f.result = temporary }, domain.RunRetrying, true, true},
+		{"job paused during the call", func(f *fake) { f.result = temporary; f.stopped = true }, domain.RunSkipped, true, false},
+		{"result can't be saved", func(f *fake) { f.saveErr = errors.New("database down") }, "", false, false},
+		{"retry can't be saved", func(f *fake) { f.result = temporary; f.saveErr = errors.New("database down") }, "", false, false},
+
+		{"already finished", func(f *fake) { f.state = domain.RunSucceeded }, "", true, false},
+		{"skipped", func(f *fake) { f.state = domain.RunSkipped }, "", true, false},
+		{"run no longer exists", func(f *fake) { f.state = "GONE" }, "", true, false},
+		{"another worker is on it", func(f *fake) { f.state = domain.RunRunning }, "", false, false},
+		{"retry not due yet", func(f *fake) { f.state = domain.RunRetrying }, "", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(0)
+			tc.setup(f)
+			New(f, f, f, 1).handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
+
+			if f.saved["r"] != tc.wantSaved {
+				t.Errorf("saved %q, want %q", f.saved["r"], tc.wantSaved)
+			}
+			if got := len(f.acked) == 1; got != tc.wantAck {
+				t.Errorf("acked = %v, want %v", got, tc.wantAck)
+			}
+			if got := f.retries["r"].Equal(later); got != tc.wantRetry {
+				t.Errorf("in retry set = %v, want %v", got, tc.wantRetry)
+			}
+		})
+	}
+}
+
+func TestNextStatus(t *testing.T) {
+	policy := domain.RetryPolicy{MaxAttempts: 3, BaseDelay: 10 * time.Second, MaxDelay: time.Minute}
+	longest := func(n int64) int64 { return n - 1 }
+
+	cases := []struct {
+		name       string
+		outcome    executor.Outcome
+		retryAfter time.Duration
+		attempt    int
+		want       domain.RunStatus
+		wantDelay  time.Duration
+	}{
+		{"success", executor.Success, 0, 1, domain.RunSucceeded, 0},
+		{"permanent", executor.Permanent, 0, 1, domain.RunFailed, 0},
+		{"first failure", executor.Temporary, 0, 1, domain.RunRetrying, 10 * time.Second},
+		{"second failure waits longer", executor.Temporary, 0, 2, domain.RunRetrying, 20 * time.Second},
+		{"attempts used up", executor.Temporary, 0, 3, domain.RunDead, 0},
+		{"server asks for longer", executor.Temporary, 45 * time.Second, 1, domain.RunRetrying, 45 * time.Second},
+		{"server asks for less", executor.Temporary, time.Second, 1, domain.RunRetrying, 10 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := executor.Result{Outcome: tc.outcome, RetryAfter: tc.retryAfter}
+			got, delay := nextStatus(result, policy, tc.attempt, longest)
+			if got != tc.want || delay != tc.wantDelay {
+				t.Errorf("got (%s, %v), want (%s, %v)", got, delay, tc.want, tc.wantDelay)
+			}
+		})
+	}
+}
+
+func TestDeadRunIsBuried(t *testing.T) {
+	f := newFake(0)
+	f.result = executor.Result{Outcome: executor.Temporary}
+	task := domain.Task{Run: domain.Run{ID: "r", Status: domain.RunRunning}, Attempt: 3, Retry: domain.RetryPolicy{MaxAttempts: 3}}
+	if err := New(f, f, f, 1).execute(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	if f.saved["r"] != domain.RunDead || len(f.buried) != 1 {
+		t.Errorf("saved %s, buried %v", f.saved["r"], f.buried)
+	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for range 500 {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestPoolStaysWithinTheLimit(t *testing.T) {
+	f := newFake(200)
+	f.callTime = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go New(f, f, f, 20).Run(ctx)
+
+	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 200 })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mostCalling != 20 {
+		t.Errorf("most calls at once = %d, want 20", f.mostCalling)
+	}
+}
+
+func TestShutdownLetsCallsFinish(t *testing.T) {
+	f := newFake(5)
+	f.callTime = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		New(f, f, f, 20).Run(ctx)
+		close(stopped)
+	}()
+
+	waitFor(t, "calls to start", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.calling == 5 })
+	cancel()
+	<-stopped
+	for id, status := range f.saved {
+		if status != domain.RunSucceeded {
+			t.Errorf("run %s = %s, shutdown cut it off", id, status)
+		}
+	}
+	if len(f.acked) != 5 {
+		t.Errorf("%d messages acked, want 5", len(f.acked))
+	}
+}

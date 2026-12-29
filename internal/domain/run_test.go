@@ -11,12 +11,13 @@ func TestRunTransition(t *testing.T) {
 		to      RunStatus
 		allowed bool
 	}{
-		// total combinations 49 (all allowed + some not allowed)
-		// allowed ones (only 8 possible ones)
+		// total combinations 64 (all allowed + some not allowed)
+		// allowed ones (only 10 possible ones)
 		{RunScheduled, RunSkipped, true},
 		{RunScheduled, RunQueued, true},
 
 		{RunRetrying, RunQueued, true},
+		{RunRetrying, RunSkipped, true},
 
 		{RunQueued, RunRunning, true},
 		{RunQueued, RunSkipped, true},
@@ -24,11 +25,13 @@ func TestRunTransition(t *testing.T) {
 		{RunRunning, RunFailed, true},
 		{RunRunning, RunSucceeded, true},
 		{RunRunning, RunRetrying, true},
+		{RunRunning, RunDead, true},
 
 		// not allowed ones
 		{RunScheduled, RunRunning, false},
 		{RunSucceeded, RunRunning, false},
 		{RunFailed, RunRetrying, false},
+		{RunDead, RunQueued, false},
 		{RunRetrying, RunRunning, false},
 	}
 

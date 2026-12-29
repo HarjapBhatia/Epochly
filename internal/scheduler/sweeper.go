@@ -8,31 +8,16 @@ import (
 
 const sweepEvery = 15 * time.Second
 
-// sweepLoop rescues runs whose scheduler died in the middle of a call.
-// Runs that were created or taken but never started are found by TakeWaiting itself.
-func (s *Scheduler) sweepLoop(ctx context.Context) {
-	ticker := time.NewTicker(sweepEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.sweep(ctx)
-		}
-	}
-}
-
+// sweep is the last safety net, for when Valkey lost messages or no worker reclaimed them.
+// New runs that were never sent don't need it: enqueue looks for those every second.
 func (s *Scheduler) sweep(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
-	defer cancel()
-	n, err := s.store.SweepStuck(ctx)
-	if err != nil {
-		slog.Error("sweep stuck runs", "error", err)
-		return
-	}
-	if n > 0 {
-		slog.Warn("rescued stuck runs", "count", n)
-		s.wakeDispatcher()
+	requeued := drain(ctx, "requeue lost runs", func(ctx context.Context) (int, error) {
+		return s.store.RequeueLost(ctx, batchSize, s.queue.Send)
+	})
+	buried := drain(ctx, "bury lost runs", func(ctx context.Context) (int, error) {
+		return s.store.BuryLost(ctx, batchSize, s.queue.Bury)
+	})
+	if requeued+buried > 0 {
+		slog.Warn("rescued lost runs", "requeued", requeued, "dead", buried)
 	}
 }

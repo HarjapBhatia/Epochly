@@ -107,3 +107,20 @@ func TestClassify(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 30, 3, 30, 0, 0, time.UTC)
+	for header, want := range map[string]time.Duration{
+		"":                              0,
+		"5":                             5 * time.Second,
+		"-5":                            0,
+		"soon":                          0,
+		"999999999999":                  24 * time.Hour,
+		"Wed, 30 Dec 2026 03:31:00 GMT": time.Minute,
+		"Wed, 30 Dec 2026 03:00:00 GMT": 0,
+	} {
+		if got := retryAfter(header, now); got != want {
+			t.Errorf("retryAfter(%q) = %v, want %v", header, got, want)
+		}
+	}
+}

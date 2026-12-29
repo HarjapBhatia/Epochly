@@ -17,5 +17,19 @@ services:
       retries: 10
       start_period: 120s
 
+  valkey:
+    image: valkey/valkey:8.1.13
+    command: valkey-server --appendonly yes # keep the queue across restarts
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - valkeydata:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   pgdata:
+  valkeydata:
