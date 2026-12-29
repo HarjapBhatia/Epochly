@@ -261,7 +261,13 @@ UPDATE jobs SET
     retry_max_ms = $12,
     overlap_policy = $13,
     missed_policy = $14,
-    next_run_at = $15,
+    -- the scheduler moves next_run_at without raising the version, so touch it only for a new schedule
+    next_run_at = CASE
+        WHEN status = 'active' AND (schedule_kind, schedule_text, timezone)
+            IS DISTINCT FROM ($2, $3, $4)
+        THEN $15
+        ELSE next_run_at
+    END,
     version = version + 1,
     updated_at = now()
 WHERE id = $16 AND user_id = $17 AND status <> 'deleted' AND version = $18

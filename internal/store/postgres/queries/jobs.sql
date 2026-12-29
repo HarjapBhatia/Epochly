@@ -38,7 +38,13 @@ UPDATE jobs SET
     retry_max_ms = @retry_max_ms,
     overlap_policy = @overlap_policy,
     missed_policy = @missed_policy,
-    next_run_at = @next_run_at,
+    -- the scheduler moves next_run_at without raising the version, so touch it only for a new schedule
+    next_run_at = CASE
+        WHEN status = 'active' AND (schedule_kind, schedule_text, timezone)
+            IS DISTINCT FROM (@schedule_kind, @schedule_text, @timezone)
+        THEN @next_run_at
+        ELSE next_run_at
+    END,
     version = version + 1,
     updated_at = now()
 WHERE id = @id AND user_id = @user_id AND status <> 'deleted' AND version = @version

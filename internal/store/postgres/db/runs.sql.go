@@ -7,6 +7,9 @@ package db
 
 import (
 	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createRunNow = `-- name: CreateRunNow :one
@@ -40,4 +43,156 @@ func (q *Queries) CreateRunNow(ctx context.Context, arg CreateRunNowParams) (Run
 		&i.FinishedAt,
 	)
 	return i, err
+}
+
+const dueJobs = `-- name: DueJobs :many
+SELECT id, user_id, name, schedule_kind, schedule_text, timezone, target_method, target_url, target_headers, target_body, timeout_ms, retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy, missed_policy, signing_secret, status, next_run_at, version, created_at, updated_at FROM jobs
+WHERE status = 'active' AND next_run_at <= now()
+ORDER BY next_run_at
+LIMIT $1
+FOR UPDATE SKIP LOCKED
+`
+
+// SKIP LOCKED: another scheduler's jobs are passed over, not waited for
+func (q *Queries) DueJobs(ctx context.Context, batchSize int32) ([]Job, error) {
+	rows, err := q.db.Query(ctx, dueJobs, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Job
+	for rows.Next() {
+		var i Job
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.ScheduleKind,
+			&i.ScheduleText,
+			&i.Timezone,
+			&i.TargetMethod,
+			&i.TargetUrl,
+			&i.TargetHeaders,
+			&i.TargetBody,
+			&i.TimeoutMs,
+			&i.RetryMaxAttempts,
+			&i.RetryBaseMs,
+			&i.RetryMaxMs,
+			&i.OverlapPolicy,
+			&i.MissedPolicy,
+			&i.SigningSecret,
+			&i.Status,
+			&i.NextRunAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const finishRun = `-- name: FinishRun :execrows
+UPDATE runs SET status = $1, last_status_code = $2, last_error = $3, finished_at = now()
+WHERE id = $4 AND status = 'RUNNING'
+`
+
+type FinishRunParams struct {
+	Status         string
+	LastStatusCode pgtype.Int4
+	LastError      pgtype.Text
+	ID             string
+}
+
+func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishRun,
+		arg.Status,
+		arg.LastStatusCode,
+		arg.LastError,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const startRun = `-- name: StartRun :one
+UPDATE runs SET status = 'RUNNING', attempts = attempts + 1, started_at = now()
+WHERE id = $1 AND status = 'QUEUED'
+RETURNING attempts, started_at
+`
+
+type StartRunRow struct {
+	Attempts  int32
+	StartedAt *time.Time
+}
+
+func (q *Queries) StartRun(ctx context.Context, id string) (StartRunRow, error) {
+	row := q.db.QueryRow(ctx, startRun, id)
+	var i StartRunRow
+	err := row.Scan(&i.Attempts, &i.StartedAt)
+	return i, err
+}
+
+const takeWaitingRuns = `-- name: TakeWaitingRuns :many
+WITH waiting AS MATERIALIZED (
+    SELECT id FROM runs
+    WHERE status = 'SCHEDULED'
+    ORDER BY created_at
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE runs SET status = 'QUEUED', queued_at = now()
+FROM waiting, jobs
+WHERE runs.id = waiting.id AND jobs.id = runs.job_id
+RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status,
+    jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms
+`
+
+type TakeWaitingRunsRow struct {
+	ID            string
+	JobID         string
+	ScheduledFor  time.Time
+	Status        string
+	TargetMethod  string
+	TargetUrl     string
+	TargetHeaders []byte
+	TargetBody    string
+	TimeoutMs     int32
+}
+
+func (q *Queries) TakeWaitingRuns(ctx context.Context, maxRuns int32) ([]TakeWaitingRunsRow, error) {
+	rows, err := q.db.Query(ctx, takeWaitingRuns, maxRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TakeWaitingRunsRow
+	for rows.Next() {
+		var i TakeWaitingRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.JobID,
+			&i.ScheduledFor,
+			&i.Status,
+			&i.TargetMethod,
+			&i.TargetUrl,
+			&i.TargetHeaders,
+			&i.TargetBody,
+			&i.TimeoutMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

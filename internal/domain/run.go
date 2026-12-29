@@ -33,6 +33,12 @@ type Run struct {
 	Status       RunStatus
 }
 
+// Task is a run together with what to call.
+type Task struct {
+	Run    Run
+	Target HTTPTarget
+}
+
 func (r *Run) Transition(to RunStatus) error {
 	if !slices.Contains(allowedTransitions[r.Status], to) {
 		return fmt.Errorf("%w: %s -> %s", ErrIllegalTransition, r.Status, to)
