@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"epochly/internal/config"
 	"epochly/internal/queue"
@@ -52,7 +53,12 @@ func run() error {
 	defer q.Close()
 
 	slog.Info("scheduler running")
-	scheduler.New(postgres.NewRunRepo(pool), q).Run(ctx)
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		scheduler.New(postgres.NewRunRepo(pool), q).Run(ctx)
+		return nil
+	})
+	err = group.Wait()
 	slog.Info("scheduler stopped")
-	return nil
+	return err
 }

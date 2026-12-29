@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"epochly/internal/config"
 	"epochly/internal/executor"
@@ -53,7 +54,12 @@ func run() error {
 	defer q.Close()
 
 	slog.Info("worker running", "concurrency", cfg.WorkerConcurrency)
-	worker.New(postgres.NewRunRepo(pool), q, executor.NewHTTP(), cfg.WorkerConcurrency).Run(ctx)
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		worker.New(postgres.NewRunRepo(pool), q, executor.NewHTTP(), cfg.WorkerConcurrency).Run(ctx)
+		return nil
+	})
+	err = group.Wait()
 	slog.Info("worker stopped")
-	return nil
+	return err
 }

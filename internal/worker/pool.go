@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"epochly/internal/domain"
@@ -23,6 +24,7 @@ type Store interface {
 	State(ctx context.Context, runID string) (domain.RunStatus, time.Time, error)
 	Finish(ctx context.Context, runID string, attempt int, status domain.RunStatus, statusCode int, errText string) error
 	Retry(ctx context.Context, runID string, attempt int, delay time.Duration, statusCode int, errText string) (domain.RunStatus, time.Time, error)
+	Postpone(ctx context.Context, runID string, attempt int, delay time.Duration) (domain.RunStatus, time.Time, error)
 }
 
 type Queue interface {
@@ -41,14 +43,17 @@ type Worker struct {
 	store       Store
 	queue       Queue
 	caller      Caller
+	hosts       *executor.HostLimit
 	concurrency int
+	busy        atomic.Int32 // messages being handled now
 }
 
 func New(store Store, queue Queue, caller Caller, concurrency int) *Worker {
-	return &Worker{store: store, queue: queue, caller: caller, concurrency: concurrency}
+	return &Worker{store: store, queue: queue, caller: caller, hosts: executor.NewHostLimit(), concurrency: concurrency}
 }
 
-// Run works until ctx is cancelled, then gives calls in flight a chance to finish.
+// Run works until ctx is cancelled. Then it stops fetching and gives calls in flight up to 25 s to finish.
+// Messages it did not ack are reclaimed by other workers.
 func (w *Worker) Run(ctx context.Context) {
 	// no buffer: messages wait in Valkey, where other workers can take them, not in here
 	messages := make(chan queue.Message)
@@ -60,11 +65,16 @@ func (w *Worker) Run(ctx context.Context) {
 		pool.Go(func() {
 			for msg := range messages {
 				// not cancelled by shutdown: a started call must be able to finish
+				w.busy.Add(1)
 				w.handle(context.WithoutCancel(ctx), msg)
+				w.busy.Add(-1)
 			}
 		})
 	}
 
+	<-ctx.Done()
+	deadline := time.After(shutdownGrace)
+	slog.Info("shutting down, waiting for calls in flight", "in_flight", w.busy.Load())
 	fetchers.Wait()
 	close(messages)
 
@@ -75,8 +85,8 @@ func (w *Worker) Run(ctx context.Context) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(shutdownGrace):
-		slog.Warn("stopping with calls still in flight, another worker will repeat them")
+	case <-deadline:
+		slog.Warn("stopping with calls still in flight, another worker will repeat them", "in_flight", w.busy.Load())
 	}
 }
 

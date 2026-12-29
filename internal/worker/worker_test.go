@@ -25,6 +25,7 @@ type fake struct {
 	saveErr  error
 	result   executor.Result
 	callTime time.Duration
+	sameHost bool // all runs call one server
 
 	calling, mostCalling int
 	saved                map[string]domain.RunStatus
@@ -51,8 +52,20 @@ func (f *fake) Start(_ context.Context, id string) (*domain.Task, error) {
 	return &domain.Task{
 		Run:     domain.Run{ID: id, Status: domain.RunRunning},
 		Attempt: 1,
+		Target:  domain.HTTPTarget{URL: f.url(id)},
 		Retry:   domain.RetryPolicy{MaxAttempts: 2, BaseDelay: time.Second, MaxDelay: time.Second},
 	}, nil
+}
+
+func (f *fake) url(id string) string {
+	if f.sameHost {
+		id = "same"
+	}
+	return "http://" + id + ".example/"
+}
+
+func (f *fake) Postpone(ctx context.Context, id string, _ int, _ time.Duration) (domain.RunStatus, time.Time, error) {
+	return f.Retry(ctx, id, 0, 0, 0, "")
 }
 
 func (f *fake) State(context.Context, string) (domain.RunStatus, time.Time, error) {
@@ -244,6 +257,33 @@ func TestPoolStaysWithinTheLimit(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.mostCalling != 20 {
 		t.Errorf("most calls at once = %d, want 20", f.mostCalling)
+	}
+}
+
+func TestBusyHostPostponesRuns(t *testing.T) {
+	f := newFake(30)
+	f.sameHost = true
+	f.callTime = 200 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go New(f, f, f, 20).Run(ctx)
+
+	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 30 })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mostCalling != 5 {
+		t.Errorf("most calls at once to one host = %d, want 5", f.mostCalling)
+	}
+	called := 0
+	for id, status := range f.saved {
+		if status == domain.RunSucceeded {
+			called++
+		} else if !f.retries[id].Equal(later) {
+			t.Errorf("run %s was neither called nor put in the retry set", id)
+		}
+	}
+	if called < 5 || called+len(f.retries) != 30 {
+		t.Errorf("%d called and %d postponed, want 30 together", called, len(f.retries))
 	}
 }
 

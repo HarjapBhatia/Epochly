@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: up down db-reset migrate sqlc test
+.PHONY: up down db-reset migrate sqlc test test-int build
 
 up:
 	docker compose up -d --wait
@@ -23,3 +23,10 @@ sqlc:
 
 test:
 	go test -race ./...
+
+# starts real databases in Docker, then removes them
+test-int:
+	go test -tags=integration -race ./test/integration/...
+
+build:
+	go build -o bin/ ./cmd/...

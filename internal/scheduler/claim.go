@@ -1,10 +1,13 @@
 package scheduler
 
-import "context"
+import (
+	"context"
+	"log/slog"
+)
 
 // claim creates runs for everything that is due.
 func (s *Scheduler) claim(ctx context.Context) {
-	drain(ctx, "claim due jobs", func(ctx context.Context) (int, error) {
+	total := drain(ctx, "claim due jobs", func(ctx context.Context) (int, error) {
 		n, err := s.store.ClaimDue(ctx, batchSize)
 		if n > 0 {
 			select {
@@ -14,4 +17,7 @@ func (s *Scheduler) claim(ctx context.Context) {
 		}
 		return n, err
 	})
+	if total > 0 {
+		slog.Info("claimed due jobs", "count", total)
+	}
 }

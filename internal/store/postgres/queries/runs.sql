@@ -125,3 +125,15 @@ UPDATE runs SET
 FROM jobs
 WHERE runs.id = @id AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = @attempt
 RETURNING runs.status, runs.retry_at;
+
+-- name: PostponeRun :one
+-- undoes StartRun: the call was not made, so it does not count as an attempt
+UPDATE runs SET
+    status = CASE WHEN jobs.status IN ('paused', 'deleted') THEN 'SKIPPED' ELSE 'RETRYING' END,
+    finished_at = CASE WHEN jobs.status IN ('paused', 'deleted') THEN now() END,
+    attempts = runs.attempts - 1,
+    started_at = NULL,
+    retry_at = now() + interval '1 millisecond' * @delay_ms::bigint
+FROM jobs
+WHERE runs.id = @id AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = @attempt
+RETURNING runs.status, runs.retry_at;

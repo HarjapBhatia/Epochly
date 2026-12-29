@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"time"
 
 	"epochly/internal/domain"
 	"epochly/internal/queue"
@@ -67,7 +68,13 @@ func (w *Worker) settle(ctx context.Context, runID string) (done bool, err error
 
 func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 	run := task.Run
+	release, ok := w.hosts.TryAcquire(task.Target.URL)
+	if !ok {
+		return w.postpone(ctx, run, task.Attempt)
+	}
 	result := w.caller.Call(ctx, run, task.Attempt, task.Target)
+	release()
+
 	status, delay := nextStatus(result, task.Retry, task.Attempt, rand.Int64N)
 	if err := run.Transition(status); err != nil {
 		return err
@@ -100,4 +107,17 @@ func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 		}
 	}
 	return nil
+}
+
+// postpone puts a run back for 2 to 3 seconds because its server already has enough calls in progress.
+func (w *Worker) postpone(ctx context.Context, run domain.Run, attempt int) error {
+	ctx, cancel := context.WithTimeout(ctx, ioTimeout)
+	defer cancel()
+	delay := 2*time.Second + rand.N(time.Second)
+	status, retryAt, err := w.store.Postpone(ctx, run.ID, attempt, delay)
+	if err != nil || status != domain.RunRetrying {
+		return err
+	}
+	slog.Debug("host busy, run postponed", "run_id", run.ID, "job_id", run.JobID, "delay", delay)
+	return w.queue.RetryAt(ctx, run.ID, retryAt)
 }

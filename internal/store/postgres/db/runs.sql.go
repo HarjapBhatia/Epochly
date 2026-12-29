@@ -185,6 +185,37 @@ func (q *Queries) GetRunState(ctx context.Context, id string) (GetRunStateRow, e
 	return i, err
 }
 
+const postponeRun = `-- name: PostponeRun :one
+UPDATE runs SET
+    status = CASE WHEN jobs.status IN ('paused', 'deleted') THEN 'SKIPPED' ELSE 'RETRYING' END,
+    finished_at = CASE WHEN jobs.status IN ('paused', 'deleted') THEN now() END,
+    attempts = runs.attempts - 1,
+    started_at = NULL,
+    retry_at = now() + interval '1 millisecond' * $1::bigint
+FROM jobs
+WHERE runs.id = $2 AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = $3
+RETURNING runs.status, runs.retry_at
+`
+
+type PostponeRunParams struct {
+	DelayMs int64
+	ID      string
+	Attempt int32
+}
+
+type PostponeRunRow struct {
+	Status  string
+	RetryAt *time.Time
+}
+
+// undoes StartRun: the call was not made, so it does not count as an attempt
+func (q *Queries) PostponeRun(ctx context.Context, arg PostponeRunParams) (PostponeRunRow, error) {
+	row := q.db.QueryRow(ctx, postponeRun, arg.DelayMs, arg.ID, arg.Attempt)
+	var i PostponeRunRow
+	err := row.Scan(&i.Status, &i.RetryAt)
+	return i, err
+}
+
 const queueNewRuns = `-- name: QueueNewRuns :many
 UPDATE runs SET status = 'QUEUED', queued_at = now()
 WHERE id IN (

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"epochly/internal/api"
 	"epochly/internal/clock"
@@ -54,18 +55,21 @@ func run() error {
 		ReadTimeout:       10 * time.Second,
 	}
 
-	failed := make(chan error, 1)
-	go func() { failed <- srv.ListenAndServe() }()
-	slog.Info("api listening", "addr", cfg.HTTPAddr)
-
-	select {
-	case err := <-failed: // for example, the port is already in use
-		return err
-	case <-ctx.Done():
-	}
-
-	slog.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	// if one part fails, for example because the port is in use, ctx is cancelled and the other stops too
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		slog.Info("api listening", "addr", cfg.HTTPAddr)
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	})
+	group.Go(func() error {
+		<-ctx.Done()
+		slog.Info("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	})
+	return group.Wait()
 }
