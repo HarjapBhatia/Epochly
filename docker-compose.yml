@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: epochly
+      POSTGRES_PASSWORD: epochly
+      POSTGRES_DB: epochly
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h: during first-time setup Postgres only listens on a local socket, so this waits for the real start
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U epochly"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 120s
+
+volumes:
+  pgdata:
