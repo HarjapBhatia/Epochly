@@ -14,6 +14,7 @@ import (
 
 	"epochly/internal/config"
 	"epochly/internal/executor"
+	"epochly/internal/lock"
 	"epochly/internal/queue"
 	"epochly/internal/store/postgres"
 	"epochly/internal/worker"
@@ -47,16 +48,20 @@ func run() error {
 		return fmt.Errorf("database ping: %w", err)
 	}
 
-	q, err := queue.New(ctx, cfg.ValkeyAddr)
+	client, err := queue.Connect(cfg.ValkeyAddr)
 	if err != nil {
 		return err
 	}
-	defer q.Close()
+	defer client.Close()
+	q, err := queue.New(ctx, client)
+	if err != nil {
+		return err
+	}
 
 	slog.Info("worker running", "concurrency", cfg.WorkerConcurrency)
 	group, ctx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		worker.New(postgres.NewRunRepo(pool), q, executor.NewHTTP(), cfg.WorkerConcurrency).Run(ctx)
+		worker.New(postgres.NewRunRepo(pool), q, lock.New(client), executor.NewHTTP(), cfg.WorkerConcurrency).Run(ctx)
 		return nil
 	})
 	err = group.Wait()

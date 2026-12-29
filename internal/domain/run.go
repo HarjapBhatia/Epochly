@@ -41,6 +41,7 @@ type Task struct {
 	StartedAt time.Time
 	Target    HTTPTarget
 	Retry     RetryPolicy
+	Overlap   OverlapPolicy
 }
 
 func (r *Run) Transition(to RunStatus) error {

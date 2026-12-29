@@ -46,11 +46,15 @@ func run() error {
 		return fmt.Errorf("database ping: %w", err)
 	}
 
-	q, err := queue.New(ctx, cfg.ValkeyAddr)
+	client, err := queue.Connect(cfg.ValkeyAddr)
 	if err != nil {
 		return err
 	}
-	defer q.Close()
+	defer client.Close()
+	q, err := queue.New(ctx, client)
+	if err != nil {
+		return err
+	}
 
 	slog.Info("scheduler running")
 	group, ctx := errgroup.WithContext(ctx)

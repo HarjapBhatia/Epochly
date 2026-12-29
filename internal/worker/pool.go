@@ -25,6 +25,7 @@ type Store interface {
 	Finish(ctx context.Context, runID string, attempt int, status domain.RunStatus, statusCode int, errText string) error
 	Retry(ctx context.Context, runID string, attempt int, delay time.Duration, statusCode int, errText string) (domain.RunStatus, time.Time, error)
 	Postpone(ctx context.Context, runID string, attempt int, delay time.Duration) (domain.RunStatus, time.Time, error)
+	SkipOverlapping(ctx context.Context, runID string, attempt int) error
 }
 
 type Queue interface {
@@ -35,6 +36,10 @@ type Queue interface {
 	Bury(ctx context.Context, runIDs []string) error
 }
 
+type Locks interface {
+	Hold(ctx context.Context, key string, ttl time.Duration) (release func(), ok bool, err error)
+}
+
 type Caller interface {
 	Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget) executor.Result
 }
@@ -42,14 +47,15 @@ type Caller interface {
 type Worker struct {
 	store       Store
 	queue       Queue
+	locks       Locks
 	caller      Caller
 	hosts       *executor.HostLimit
 	concurrency int
 	busy        atomic.Int32 // messages being handled now
 }
 
-func New(store Store, queue Queue, caller Caller, concurrency int) *Worker {
-	return &Worker{store: store, queue: queue, caller: caller, hosts: executor.NewHostLimit(), concurrency: concurrency}
+func New(store Store, queue Queue, locks Locks, caller Caller, concurrency int) *Worker {
+	return &Worker{store: store, queue: queue, locks: locks, caller: caller, hosts: executor.NewHostLimit(), concurrency: concurrency}
 }
 
 // Run works until ctx is cancelled. Then it stops fetching and gives calls in flight up to 25 s to finish.

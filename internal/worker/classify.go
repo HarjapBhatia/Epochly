@@ -21,3 +21,14 @@ func nextStatus(result executor.Result, policy domain.RetryPolicy, attempt int, 
 	}
 	return domain.RunRetrying, max(delay, result.RetryAfter)
 }
+
+// skipOverlapping decides what happens to a run when another run of its job is still going:
+// true drops it, false makes it wait and try again.
+//
+// "skip" only drops runs that have not started yet. A run that already had an attempt waits instead,
+// so a retry keeps its remaining attempts, and a run taken over from a crashed worker is not dropped
+// because of that worker's own lease. This is a product choice, not a technical need: to drop retries
+// too, remove the attempt check, but then handle crashed workers' leases separately.
+func skipOverlapping(policy domain.OverlapPolicy, attempt int) bool {
+	return policy == domain.OverlapSkip && attempt == 1
+}

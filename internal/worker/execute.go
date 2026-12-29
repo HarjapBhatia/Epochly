@@ -68,12 +68,21 @@ func (w *Worker) settle(ctx context.Context, runID string) (done bool, err error
 
 func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 	run := task.Run
-	release, ok := w.hosts.TryAcquire(task.Target.URL)
+	releaseHost, ok := w.hosts.TryAcquire(task.Target.URL)
 	if !ok {
-		return w.postpone(ctx, run, task.Attempt)
+		return w.postpone(ctx, run, task.Attempt, 2*time.Second+rand.N(time.Second), "its server is busy")
+	}
+	if task.Overlap != domain.OverlapAllow {
+		// the ttl only matters if this worker dies: until then the lease is renewed
+		releaseLease, ok, err := w.locks.Hold(ctx, "running:job:"+run.JobID, task.Target.Timeout+30*time.Second)
+		if err != nil || !ok {
+			releaseHost()
+			return w.handleOverlap(ctx, task, err)
+		}
+		defer releaseLease()
 	}
 	result := w.caller.Call(ctx, run, task.Attempt, task.Target)
-	release()
+	releaseHost()
 
 	status, delay := nextStatus(result, task.Retry, task.Attempt, rand.Int64N)
 	if err := run.Transition(status); err != nil {
@@ -109,15 +118,32 @@ func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 	return nil
 }
 
-// postpone puts a run back for 2 to 3 seconds because its server already has enough calls in progress.
-func (w *Worker) postpone(ctx context.Context, run domain.Run, attempt int) error {
+// handleOverlap deals with a run that may not start because another run of its job is going,
+// or, when leaseErr is set, because we can't know whether one is.
+func (w *Worker) handleOverlap(ctx context.Context, task domain.Task, leaseErr error) error {
+	run := task.Run
+	if leaseErr != nil {
+		slog.Error("check for overlapping runs", "run_id", run.ID, "error", leaseErr)
+	} else if skipOverlapping(task.Overlap, task.Attempt) {
+		ctx, cancel := context.WithTimeout(ctx, ioTimeout)
+		defer cancel()
+		if err := w.store.SkipOverlapping(ctx, run.ID, task.Attempt); err != nil {
+			return err
+		}
+		slog.Info("run skipped, another run of its job is still going", "run_id", run.ID, "job_id", run.JobID)
+		return nil
+	}
+	return w.postpone(ctx, run, task.Attempt, 15*time.Second, "another run of its job is still going")
+}
+
+// postpone puts a run back because its call can't be made yet. This does not count as an attempt.
+func (w *Worker) postpone(ctx context.Context, run domain.Run, attempt int, delay time.Duration, reason string) error {
 	ctx, cancel := context.WithTimeout(ctx, ioTimeout)
 	defer cancel()
-	delay := 2*time.Second + rand.N(time.Second)
 	status, retryAt, err := w.store.Postpone(ctx, run.ID, attempt, delay)
 	if err != nil || status != domain.RunRetrying {
 		return err
 	}
-	slog.Debug("host busy, run postponed", "run_id", run.ID, "job_id", run.JobID, "delay", delay)
+	slog.Debug("run postponed", "reason", reason, "run_id", run.ID, "job_id", run.JobID, "delay", delay)
 	return w.queue.RetryAt(ctx, run.ID, retryAt)
 }

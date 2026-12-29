@@ -94,7 +94,7 @@ WHERE runs.id = @id AND jobs.id = runs.job_id
             AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '15 seconds'))
 RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at,
     jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms,
-    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms;
+    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms, jobs.overlap_policy;
 
 -- name: SkipStoppedRun :exec
 UPDATE runs SET
@@ -137,3 +137,13 @@ UPDATE runs SET
 FROM jobs
 WHERE runs.id = @id AND jobs.id = runs.job_id AND runs.status = 'RUNNING' AND runs.attempts = @attempt
 RETURNING runs.status, runs.retry_at;
+
+-- name: SkipOverlappingRun :execrows
+-- undoes StartRun, like PostponeRun, but for good
+UPDATE runs SET
+    status = 'SKIPPED',
+    finished_at = now(),
+    attempts = attempts - 1,
+    started_at = NULL,
+    last_error = 'another run of this job was still in progress'
+WHERE id = @id AND status = 'RUNNING' AND attempts = @attempt;

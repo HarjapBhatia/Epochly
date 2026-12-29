@@ -15,7 +15,7 @@ import (
 
 var later = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// fake is the store, the queue and the called server
+// fake is the store, the queue, the locks and the called server
 type fake struct {
 	mu sync.Mutex
 
@@ -26,6 +26,11 @@ type fake struct {
 	result   executor.Result
 	callTime time.Duration
 	sameHost bool // all runs call one server
+	overlap  domain.OverlapPolicy
+	attempt  int  // 0 means 1
+	leased   bool // another run of the job is going
+	leaseErr error
+	holding  int
 
 	calling, mostCalling int
 	saved                map[string]domain.RunStatus
@@ -51,10 +56,25 @@ func (f *fake) Start(_ context.Context, id string) (*domain.Task, error) {
 	}
 	return &domain.Task{
 		Run:     domain.Run{ID: id, Status: domain.RunRunning},
-		Attempt: 1,
+		Attempt: max(f.attempt, 1),
+		Overlap: f.overlap,
 		Target:  domain.HTTPTarget{URL: f.url(id)},
 		Retry:   domain.RetryPolicy{MaxAttempts: 2, BaseDelay: time.Second, MaxDelay: time.Second},
 	}, nil
+}
+
+func (f *fake) Hold(context.Context, string, time.Duration) (func(), bool, error) {
+	if f.leased || f.leaseErr != nil {
+		return nil, false, f.leaseErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holding++
+	return func() { f.mu.Lock(); defer f.mu.Unlock(); f.holding-- }, true, nil
+}
+
+func (f *fake) SkipOverlapping(ctx context.Context, id string, attempt int) error {
+	return f.Finish(ctx, id, attempt, domain.RunSkipped, 0, "")
 }
 
 func (f *fake) url(id string) string {
@@ -166,6 +186,13 @@ func TestHandle(t *testing.T) {
 		{"result can't be saved", func(f *fake) { f.saveErr = errors.New("database down") }, "", false, false},
 		{"retry can't be saved", func(f *fake) { f.result = temporary; f.saveErr = errors.New("database down") }, "", false, false},
 
+		{"overlap allowed", func(f *fake) { f.overlap = domain.OverlapAllow; f.leased = true }, domain.RunSucceeded, true, false},
+		{"skip, job is free", func(f *fake) { f.overlap = domain.OverlapSkip }, domain.RunSucceeded, true, false},
+		{"skip, job is busy", func(f *fake) { f.overlap = domain.OverlapSkip; f.leased = true }, domain.RunSkipped, true, false},
+		{"skip, job is busy, but this is a retry", func(f *fake) { f.overlap = domain.OverlapSkip; f.leased = true; f.attempt = 2 }, domain.RunRetrying, true, true},
+		{"queue, job is busy", func(f *fake) { f.overlap = domain.OverlapQueue; f.leased = true }, domain.RunRetrying, true, true},
+		{"can't check for overlap", func(f *fake) { f.overlap = domain.OverlapSkip; f.leaseErr = errors.New("valkey down") }, domain.RunRetrying, true, true},
+
 		{"already finished", func(f *fake) { f.state = domain.RunSucceeded }, "", true, false},
 		{"skipped", func(f *fake) { f.state = domain.RunSkipped }, "", true, false},
 		{"run no longer exists", func(f *fake) { f.state = "GONE" }, "", true, false},
@@ -176,13 +203,16 @@ func TestHandle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(0)
 			tc.setup(f)
-			New(f, f, f, 1).handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
+			New(f, f, f, f, 1).handle(context.Background(), queue.Message{ID: "m", RunID: "r"})
 
 			if f.saved["r"] != tc.wantSaved {
 				t.Errorf("saved %q, want %q", f.saved["r"], tc.wantSaved)
 			}
 			if got := len(f.acked) == 1; got != tc.wantAck {
 				t.Errorf("acked = %v, want %v", got, tc.wantAck)
+			}
+			if f.holding != 0 {
+				t.Error("the lease was not released")
 			}
 			if got := f.retries["r"].Equal(later); got != tc.wantRetry {
 				t.Errorf("in retry set = %v, want %v", got, tc.wantRetry)
@@ -226,7 +256,7 @@ func TestDeadRunIsBuried(t *testing.T) {
 	f := newFake(0)
 	f.result = executor.Result{Outcome: executor.Temporary}
 	task := domain.Task{Run: domain.Run{ID: "r", Status: domain.RunRunning}, Attempt: 3, Retry: domain.RetryPolicy{MaxAttempts: 3}}
-	if err := New(f, f, f, 1).execute(context.Background(), task); err != nil {
+	if err := New(f, f, f, f, 1).execute(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if f.saved["r"] != domain.RunDead || len(f.buried) != 1 {
@@ -250,7 +280,7 @@ func TestPoolStaysWithinTheLimit(t *testing.T) {
 	f.callTime = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go New(f, f, f, 20).Run(ctx)
+	go New(f, f, f, f, 20).Run(ctx)
 
 	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 200 })
 	f.mu.Lock()
@@ -266,7 +296,7 @@ func TestBusyHostPostponesRuns(t *testing.T) {
 	f.callTime = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go New(f, f, f, 20).Run(ctx)
+	go New(f, f, f, f, 20).Run(ctx)
 
 	waitFor(t, "all messages", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acked) == 30 })
 	f.mu.Lock()
@@ -293,7 +323,7 @@ func TestShutdownLetsCallsFinish(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		New(f, f, f, 20).Run(ctx)
+		New(f, f, f, f, 20).Run(ctx)
 		close(stopped)
 	}()
 

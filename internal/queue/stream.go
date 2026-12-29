@@ -34,26 +34,27 @@ type Queue struct {
 	consumer string
 }
 
-func New(ctx context.Context, addr string) (*Queue, error) {
+// Connect opens the connection that the queue shares with other parts of a program. Close it at the end.
+func Connect(addr string) (valkey.Client, error) {
 	client, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{addr}, DisableCache: true})
 	if err != nil {
 		return nil, fmt.Errorf("connect to valkey: %w", err)
 	}
+	return client, nil
+}
+
+func New(ctx context.Context, client valkey.Client) (*Queue, error) {
 	host, err := os.Hostname()
 	if err != nil {
-		client.Close()
 		return nil, fmt.Errorf("consumer name: %w", err)
 	}
 	// shortcut: names of stopped workers stay in the group, remove them when XINFO CONSUMERS gets long
 	q := &Queue{client: client, consumer: fmt.Sprintf("%s-%d", host, os.Getpid())}
 	if err := q.createGroup(ctx); err != nil {
-		client.Close()
 		return nil, err
 	}
 	return q, nil
 }
-
-func (q *Queue) Close() { q.client.Close() }
 
 // createGroup starts at 0, the beginning, so messages sent before the first worker started are not skipped.
 func (q *Queue) createGroup(ctx context.Context) error {

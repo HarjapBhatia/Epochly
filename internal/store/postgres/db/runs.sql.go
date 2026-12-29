@@ -341,6 +341,30 @@ func (q *Queries) RetryRun(ctx context.Context, arg RetryRunParams) (RetryRunRow
 	return i, err
 }
 
+const skipOverlappingRun = `-- name: SkipOverlappingRun :execrows
+UPDATE runs SET
+    status = 'SKIPPED',
+    finished_at = now(),
+    attempts = attempts - 1,
+    started_at = NULL,
+    last_error = 'another run of this job was still in progress'
+WHERE id = $1 AND status = 'RUNNING' AND attempts = $2
+`
+
+type SkipOverlappingRunParams struct {
+	ID      string
+	Attempt int32
+}
+
+// undoes StartRun, like PostponeRun, but for good
+func (q *Queries) SkipOverlappingRun(ctx context.Context, arg SkipOverlappingRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, skipOverlappingRun, arg.ID, arg.Attempt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const skipStoppedRun = `-- name: SkipStoppedRun :exec
 UPDATE runs SET
     status = 'SKIPPED',
@@ -373,7 +397,7 @@ WHERE runs.id = $1 AND jobs.id = runs.job_id
             AND runs.started_at < now() - jobs.timeout_ms * interval '1 millisecond' - interval '15 seconds'))
 RETURNING runs.id, runs.job_id, runs.scheduled_for, runs.status, runs.attempts, runs.started_at,
     jobs.target_method, jobs.target_url, jobs.target_headers, jobs.target_body, jobs.timeout_ms,
-    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms
+    jobs.retry_max_attempts, jobs.retry_base_ms, jobs.retry_max_ms, jobs.overlap_policy
 `
 
 type StartRunRow struct {
@@ -391,6 +415,7 @@ type StartRunRow struct {
 	RetryMaxAttempts int32
 	RetryBaseMs      int64
 	RetryMaxMs       int64
+	OverlapPolicy    string
 }
 
 // SCHEDULED: the scheduler sent the message but has not committed QUEUED yet; this waits for it.
@@ -413,6 +438,7 @@ func (q *Queries) StartRun(ctx context.Context, id string) (StartRunRow, error) 
 		&i.RetryMaxAttempts,
 		&i.RetryBaseMs,
 		&i.RetryMaxMs,
+		&i.OverlapPolicy,
 	)
 	return i, err
 }

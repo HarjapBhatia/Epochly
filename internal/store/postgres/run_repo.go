@@ -173,6 +173,7 @@ func (r *RunRepo) Start(ctx context.Context, runID string) (*domain.Task, error)
 			BaseDelay:   time.Duration(row.RetryBaseMs) * time.Millisecond,
 			MaxDelay:    time.Duration(row.RetryMaxMs) * time.Millisecond,
 		},
+		Overlap: domain.OverlapPolicy(row.OverlapPolicy),
 	}, nil
 }
 
@@ -243,6 +244,18 @@ func (r *RunRepo) Postpone(ctx context.Context, runID string, attempt int, delay
 		return "", time.Time{}, fmt.Errorf("postpone run: %w", err)
 	}
 	return domain.RunStatus(row.Status), *row.RetryAt, nil
+}
+
+// SkipOverlapping ends a run that was started but must not make its call, because another run of its job is going.
+func (r *RunRepo) SkipOverlapping(ctx context.Context, runID string, attempt int) error {
+	n, err := r.q.SkipOverlappingRun(ctx, db.SkipOverlappingRunParams{ID: runID, Attempt: int32(attempt)})
+	if err == nil && n == 0 {
+		err = errOldAttempt
+	}
+	if err != nil {
+		return fmt.Errorf("skip overlapping run: %w", err)
+	}
+	return nil
 }
 
 var errOldAttempt = errors.New("this attempt is no longer the running one")
