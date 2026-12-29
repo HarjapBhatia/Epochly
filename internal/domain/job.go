@@ -14,6 +14,7 @@ const (
 	JobPaused    JobStatus = "paused"
 	JobCompleted JobStatus = "completed"
 	JobInvalid   JobStatus = "invalid"
+	JobDeleted   JobStatus = "deleted"
 )
 
 const (
