@@ -3,12 +3,12 @@ INSERT INTO jobs (
     id, user_id, name, schedule_kind, schedule_text, timezone,
     target_method, target_url, target_headers, target_body, timeout_ms,
     retry_max_attempts, retry_base_ms, retry_max_ms,
-    overlap_policy, missed_policy, status, next_run_at
+    overlap_policy, missed_policy, status, next_run_at, created_at
 ) VALUES (
     @id, @user_id, @name, @schedule_kind, @schedule_text, @timezone,
     @target_method, @target_url, @target_headers, @target_body, @timeout_ms,
     @retry_max_attempts, @retry_base_ms, @retry_max_ms,
-    @overlap_policy, @missed_policy, @status, @next_run_at
+    @overlap_policy, @missed_policy, @status, @next_run_at, @created_at
 )
 RETURNING *;
 

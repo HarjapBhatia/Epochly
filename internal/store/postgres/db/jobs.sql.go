@@ -15,12 +15,12 @@ INSERT INTO jobs (
     id, user_id, name, schedule_kind, schedule_text, timezone,
     target_method, target_url, target_headers, target_body, timeout_ms,
     retry_max_attempts, retry_base_ms, retry_max_ms,
-    overlap_policy, missed_policy, status, next_run_at
+    overlap_policy, missed_policy, status, next_run_at, created_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
     $12, $13, $14,
-    $15, $16, $17, $18
+    $15, $16, $17, $18, $19
 )
 RETURNING id, user_id, name, schedule_kind, schedule_text, timezone, target_method, target_url, target_headers, target_body, timeout_ms, retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy, missed_policy, signing_secret, status, next_run_at, version, created_at, updated_at
 `
@@ -44,6 +44,7 @@ type CreateJobParams struct {
 	MissedPolicy     string
 	Status           string
 	NextRunAt        *time.Time
+	CreatedAt        time.Time
 }
 
 func (q *Queries) CreateJob(ctx context.Context, arg CreateJobParams) (Job, error) {
@@ -66,6 +67,7 @@ func (q *Queries) CreateJob(ctx context.Context, arg CreateJobParams) (Job, erro
 		arg.MissedPolicy,
 		arg.Status,
 		arg.NextRunAt,
+		arg.CreatedAt,
 	)
 	var i Job
 	err := row.Scan(

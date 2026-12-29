@@ -57,6 +57,7 @@ type Job struct {
 	Status        JobStatus
 	NextRunAt     time.Time
 	Version       int
+	CreatedAt     time.Time
 }
 
 func NewJob(userID string, in JobInput, c clock.Clock) (*Job, error) {
@@ -93,6 +94,7 @@ func NewJob(userID string, in JobInput, c clock.Clock) (*Job, error) {
 		Status:        JobActive,
 		NextRunAt:     next,
 		Version:       1,
+		CreatedAt:     now,
 	}, nil
 }
 
