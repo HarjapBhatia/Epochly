@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"slices"
+	"time"
 )
 
 type RunStatus string
@@ -26,7 +27,10 @@ var allowedTransitions = map[RunStatus][]RunStatus{
 }
 
 type Run struct {
-	Status RunStatus // more fields come later
+	ID           string
+	JobID        string
+	ScheduledFor time.Time
+	Status       RunStatus
 }
 
 func (r *Run) Transition(to RunStatus) error {

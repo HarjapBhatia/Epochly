@@ -45,6 +45,7 @@ var (
 	ErrBodyTooLarge       = errors.New("request body too large")
 	ErrInvalidRetryPolicy = errors.New("invalid retry policy")
 	ErrInvalidPolicy      = errors.New("invalid overlap or missed-run policy")
+	ErrInvalidText        = errors.New("text contains a NUL character")
 )
 
 // run state machine (Run.Transition)

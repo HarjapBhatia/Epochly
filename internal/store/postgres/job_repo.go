@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"epochly/internal/domain"
 	"epochly/internal/store/postgres/db"
@@ -50,6 +51,9 @@ func (r *JobRepo) Create(ctx context.Context, j *domain.Job) (*domain.Job, error
 		NextRunAt:        timeOrNil(j.NextRunAt),
 		CreatedAt:        j.CreatedAt,
 	})
+	if isBadText(err) {
+		return nil, &domain.ValidationError{Field: "job", Err: domain.ErrInvalidText}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create job: %w", err)
 	}
@@ -121,6 +125,9 @@ func (r *JobRepo) Update(ctx context.Context, j *domain.Job) (*domain.Job, error
 			return nil, err
 		}
 		return nil, domain.ErrVersionConflict
+	}
+	if isBadText(err) {
+		return nil, &domain.ValidationError{Field: "job", Err: domain.ErrInvalidText}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update job: %w", err)
@@ -199,4 +206,10 @@ func timeOrNil(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// isBadText reports whether Postgres refused a NUL character: valid in JSON, not storable in text or jsonb.
+func isBadText(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "22021" || pgErr.Code == "22P05")
 }

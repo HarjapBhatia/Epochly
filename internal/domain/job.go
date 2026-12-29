@@ -23,6 +23,8 @@ const (
 	minTimeout  = time.Second
 	maxTimeout  = 60 * time.Second
 	maxAttempts = 10
+
+	maxRetryDelay = 24 * time.Hour // also keeps NextDelay's doubling far from overflowing
 )
 
 type HTTPTarget struct {
@@ -61,14 +63,8 @@ type Job struct {
 }
 
 func NewJob(userID string, in JobInput, c clock.Clock) (*Job, error) {
-	name := strings.TrimSpace(in.Name)
-	if name == "" || len(name) > maxNameLen {
-		return nil, invalid("name", ErrInvalidName)
-	}
-	if err := validateTarget(in.Target); err != nil {
-		return nil, err
-	}
-	if err := validatePolicies(in); err != nil {
+	in.Name = strings.TrimSpace(in.Name)
+	if err := validateSettings(in); err != nil {
 		return nil, err
 	}
 
@@ -84,7 +80,7 @@ func NewJob(userID string, in JobInput, c clock.Clock) (*Job, error) {
 
 	return &Job{
 		UserID:        userID,
-		Name:          name,
+		Name:          in.Name,
 		ScheduleInput: in.Schedule,
 		Schedule:      schedule,
 		Target:        in.Target,
@@ -96,6 +92,49 @@ func NewJob(userID string, in JobInput, c clock.Clock) (*Job, error) {
 		Version:       1,
 		CreatedAt:     now,
 	}, nil
+}
+
+// Edit validates new settings and applies them. It never changes the job's status.
+func (j *Job) Edit(in JobInput, c clock.Clock) error {
+	in.Name = strings.TrimSpace(in.Name)
+	if err := validateSettings(in); err != nil {
+		return err
+	}
+
+	// an unchanged schedule is left alone, so a finished one-time job can still be renamed
+	if in.Schedule != j.ScheduleInput {
+		now := c.Now()
+		if _, err := ParseSchedule(in.Schedule, now); err != nil {
+			return err
+		}
+		// same starting point as when the job is loaded again from the database
+		schedule, err := ParseSchedule(in.Schedule, j.CreatedAt)
+		if err != nil {
+			return err
+		}
+		next, ok := schedule.Next(now)
+		if !ok {
+			return invalid("schedule.expr", ErrScheduleNeverFires)
+		}
+		j.ScheduleInput, j.Schedule = in.Schedule, schedule
+		if j.Status == JobActive {
+			j.NextRunAt = next
+		}
+	}
+
+	j.Name, j.Target = in.Name, in.Target
+	j.Retry, j.Overlap, j.Missed = in.Retry, in.Overlap, in.Missed
+	return nil
+}
+
+func validateSettings(in JobInput) error {
+	if in.Name == "" || len(in.Name) > maxNameLen {
+		return invalid("name", ErrInvalidName)
+	}
+	if err := validateTarget(in.Target); err != nil {
+		return err
+	}
+	return validatePolicies(in)
 }
 
 func validateTarget(t HTTPTarget) error {
@@ -121,7 +160,7 @@ func validateTarget(t HTTPTarget) error {
 
 func validatePolicies(in JobInput) error {
 	r := in.Retry
-	if r.MaxAttempts < 1 || r.MaxAttempts > maxAttempts || r.BaseDelay <= 0 || r.MaxDelay < r.BaseDelay {
+	if r.MaxAttempts < 1 || r.MaxAttempts > maxAttempts || r.BaseDelay <= 0 || r.MaxDelay < r.BaseDelay || r.MaxDelay > maxRetryDelay {
 		return invalid("retry", ErrInvalidRetryPolicy)
 	}
 
