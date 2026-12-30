@@ -1,3 +1,24 @@
+# shared by the services that run our own programs
+x-app: &app
+  build: .
+  image: epochly
+  environment:
+    # inside the network, services find each other by name
+    # pool_max_conns: by default it depends on the number of CPUs, and Postgres allows 100 connections in total
+    DATABASE_URL: postgres://epochly:epochly@postgres:5432/epochly?sslmode=disable&pool_max_conns=10
+    VALKEY_ADDR: valkey:6379
+    MONGO_URI: mongodb://mongo1:27017,mongo2:27017,mongo3:27017/?replicaSet=rs0
+    DEV_API_KEY: ${DEV_API_KEY:?copy .env.example to .env first}
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-50}
+    RUNS_PER_HOUR: ${RUNS_PER_HOUR:-1000}
+  depends_on:
+    postgres:
+      condition: service_healthy
+    valkey:
+      condition: service_healthy
+  restart: on-failure
+  stop_grace_period: 30s # a worker gives its calls 25 s to finish
+
 services:
   postgres:
     image: postgres:17
@@ -52,6 +73,47 @@ services:
     command: mongod --replSet rs0 --bind_ip_all --wiredTigerCacheSizeGB 0.25
     volumes:
       - mongo3data:/data/db
+
+  api1:
+    <<: *app
+    command: ["/app/api"]
+
+  api2:
+    <<: *app
+    command: ["/app/api"]
+
+  api3:
+    <<: *app
+    command: ["/app/api"]
+
+  scheduler:
+    <<: *app
+    command: ["/app/scheduler"]
+    deploy:
+      replicas: 2
+
+  worker:
+    <<: *app
+    command: ["/app/worker"]
+    deploy:
+      replicas: 3
+
+  # plays a user's server; jobs reach it at http://target:9000
+  target:
+    build: .
+    image: epochly
+    command: ["/app/target"]
+
+  nginx:
+    image: nginx:1.30.9-alpine
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api1
+      - api2
+      - api3
 
 volumes:
   pgdata:

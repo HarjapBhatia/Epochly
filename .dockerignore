@@ -1,0 +1,6 @@
+# only what the build needs, so secrets and notes can never end up in an image
+*
+!go.mod
+!go.sum
+!cmd
+!internal

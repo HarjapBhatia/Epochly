@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // zone names must work in an image without zone files
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
@@ -71,8 +72,12 @@ func run() error {
 	defer attempts.Close()
 
 	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewHandler(jobs, postgres.NewRunRepo(pool), attempts, ratelimit.New(client), clock.RealClock{}, cfg.DevAPIKey),
+		Addr: cfg.HTTPAddr,
+		Handler: api.NewHandler(jobs, postgres.NewRunRepo(pool), attempts, ratelimit.New(client), clock.RealClock{}, cfg.DevAPIKey,
+			api.Check{Name: "postgres", Ping: pool.Ping},
+			api.Check{Name: "valkey", Ping: func(ctx context.Context) error {
+				return client.Do(ctx, client.B().Ping().Build()).Error()
+			}}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 	}

@@ -4,7 +4,7 @@ export
 .PHONY: up down mongo-init db-reset migrate sqlc test test-int build
 
 up:
-	docker compose up -d --wait
+	docker compose up -d --build --wait
 
 # joins the three MongoDB members into one replica set; needed once, harmless to repeat
 MONGO_INIT = try { rs.status() } catch (e) { rs.initiate({_id: "rs0", members: [ \

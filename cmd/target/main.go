@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	_ "time/tzdata" // zone names must work in an image without zone files
 )
 
 type entry struct {
