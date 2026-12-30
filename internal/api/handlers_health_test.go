@@ -28,7 +28,7 @@ func TestReadyz(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := NewHandler(&fakeRepo{}, &fakeRepo{}, &fakeHistory{}, &fakeLimiter{}, clock.RealClock{}, testKey,
+			handler := NewHandler(&fakeRepo{}, &fakeRepo{}, &fakeHistory{}, &fakeKeys{}, &fakeLimiter{}, anyURL, clock.RealClock{},
 				Check{"postgres", tc.postgres}, Check{"valkey", tc.valkey})
 			start := time.Now()
 			rec := httptest.NewRecorder() // no API key: load balancers have none

@@ -84,7 +84,7 @@ func run() error {
 		return nil
 	})
 	group.Go(func() error {
-		worker.New(postgres.NewRunRepo(pool), jobs, q, lock.New(client), executor.NewHTTP(), attempts, ratelimit.New(client),
+		worker.New(postgres.NewRunRepo(pool), jobs, q, lock.New(client), executor.NewHTTP(executor.NewGuard(cfg.AllowedInternalTargets)), attempts, ratelimit.New(client),
 			cfg.WorkerConcurrency, cfg.RunsPerHour).Run(ctx)
 		return nil
 	})

@@ -106,7 +106,7 @@ func (w *Worker) execute(ctx context.Context, task domain.Task) error {
 		}
 	}
 	began := time.Now()
-	result := w.caller.Call(ctx, run, task.Attempt, task.Target)
+	result := w.caller.Call(ctx, run, task.Attempt, task.Target, task.SigningSecret)
 	took := time.Since(began)
 	releaseHost()
 	err := w.save(ctx, task, result)

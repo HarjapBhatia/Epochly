@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: up down mongo-init db-reset migrate sqlc test test-int build
+.PHONY: up down key mongo-init replica-init db-reset migrate sqlc test test-int build
 
 up:
 	docker compose up -d --build --wait
@@ -14,6 +14,15 @@ MONGO_INIT = try { rs.status() } catch (e) { rs.initiate({_id: "rs0", members: [
 
 mongo-init:
 	docker compose exec -T mongo1 mongosh --quiet --eval '$(MONGO_INIT)'
+
+# makes an API key for a user and shows it once. The default user owns the jobs made before stage 14.
+EMAIL ?= dev@epochly.local
+key:
+	@docker compose exec -T api1 /app/api create-key '$(EMAIL)'
+
+# lets the replica connect to a database that was created before the replica existed
+replica-init:
+	docker compose exec -T postgres bash /docker-entrypoint-initdb.d/init-primary.sh
 
 down:
 	docker compose down

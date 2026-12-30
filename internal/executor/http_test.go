@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,13 +18,17 @@ import (
 var testRun = domain.Run{ID: "run-1", ScheduledFor: time.Date(2026, 12, 30, 3, 30, 0, 0, time.UTC)}
 
 func call(url string, timeout time.Duration) Result {
-	return NewHTTP().Call(context.Background(), testRun, 2, domain.HTTPTarget{
+	var host string
+	if u, err := neturl.Parse(url); err == nil {
+		host = u.Host // test servers are on 127.0.0.1, which is blocked otherwise
+	}
+	return NewHTTP(NewGuard([]string{host})).Call(context.Background(), testRun, 2, domain.HTTPTarget{
 		Method:  "POST",
 		URL:     url,
 		Body:    "hello",
 		Timeout: timeout,
-		Headers: map[string]string{"X-Mine": "yes", "epochly-run-id": "forged"},
-	})
+		Headers: map[string]string{"X-Mine": "yes", "epochly-run-id": "forged", "epochly-signature": "forged"},
+	}, "epsig_test")
 }
 
 func TestCallSendsRequest(t *testing.T) {
@@ -53,8 +58,18 @@ func TestCallSendsRequest(t *testing.T) {
 			t.Errorf("header %s = %q, want %q", name, v, value)
 		}
 	}
+	if ts := got.Header.Get("Epochly-Timestamp"); got.Header.Get("Epochly-Signature") != Sign("epsig_test", "run-1", ts, "hello") {
+		t.Errorf("signature %q with timestamp %q", got.Header.Values("Epochly-Signature"), ts)
+	}
 	if got.Method != "POST" || got.ContentLength != 5 {
 		t.Errorf("got %s with %d bytes", got.Method, got.ContentLength)
+	}
+}
+
+// the expected value was made with: printf 'run-1.1798601400.hello' | openssl dgst -sha256 -hmac epsig_test
+func TestSign(t *testing.T) {
+	if got := Sign("epsig_test", "run-1", "1798601400", "hello"); got != "v1=80789191d81d5ed313b8fa350761507de038d4a4f89b158f9f554ad3e6a746e4" {
+		t.Error(got)
 	}
 }
 

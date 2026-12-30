@@ -98,7 +98,7 @@ func (q *Queries) CreateJob(ctx context.Context, arg CreateJobParams) (Job, erro
 }
 
 const getCallSettings = `-- name: GetCallSettings :one
-SELECT user_id, version, target_method, target_url, target_headers, target_body, timeout_ms,
+SELECT user_id, version, signing_secret, target_method, target_url, target_headers, target_body, timeout_ms,
     retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy
 FROM jobs WHERE id = $1
 `
@@ -106,6 +106,7 @@ FROM jobs WHERE id = $1
 type GetCallSettingsRow struct {
 	UserID           string
 	Version          int32
+	SigningSecret    string
 	TargetMethod     string
 	TargetUrl        string
 	TargetHeaders    []byte
@@ -123,6 +124,7 @@ func (q *Queries) GetCallSettings(ctx context.Context, id string) (GetCallSettin
 	err := row.Scan(
 		&i.UserID,
 		&i.Version,
+		&i.SigningSecret,
 		&i.TargetMethod,
 		&i.TargetUrl,
 		&i.TargetHeaders,
@@ -230,6 +232,47 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 		return nil, err
 	}
 	return items, nil
+}
+
+const rotateSecret = `-- name: RotateSecret :one
+UPDATE jobs SET signing_secret = DEFAULT, version = version + 1, updated_at = now()
+WHERE id = $1 AND user_id = $2 AND status <> 'deleted'
+RETURNING id, user_id, name, schedule_kind, schedule_text, timezone, target_method, target_url, target_headers, target_body, timeout_ms, retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy, missed_policy, signing_secret, status, next_run_at, version, created_at, updated_at
+`
+
+type RotateSecretParams struct {
+	ID     string
+	UserID string
+}
+
+func (q *Queries) RotateSecret(ctx context.Context, arg RotateSecretParams) (Job, error) {
+	row := q.db.QueryRow(ctx, rotateSecret, arg.ID, arg.UserID)
+	var i Job
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Name,
+		&i.ScheduleKind,
+		&i.ScheduleText,
+		&i.Timezone,
+		&i.TargetMethod,
+		&i.TargetUrl,
+		&i.TargetHeaders,
+		&i.TargetBody,
+		&i.TimeoutMs,
+		&i.RetryMaxAttempts,
+		&i.RetryBaseMs,
+		&i.RetryMaxMs,
+		&i.OverlapPolicy,
+		&i.MissedPolicy,
+		&i.SigningSecret,
+		&i.Status,
+		&i.NextRunAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const setJobStatus = `-- name: SetJobStatus :one

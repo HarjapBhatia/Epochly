@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"epochly/internal/auth"
 	"epochly/internal/domain"
 	"epochly/internal/testenv"
 )
@@ -119,25 +120,29 @@ func TestCache(t *testing.T) {
 
 	t.Run("api keys", func(t *testing.T) {
 		var loads int
-		c := NewAPIKeys(client, func(_ context.Context, hash string) (string, error) {
+		good, wrong := auth.NewKey(), auth.NewKey()
+		c := NewAPIKeys(client, func(_ context.Context, key string) (string, error) {
 			loads++
-			if hash == "good" {
+			if key == good {
 				return "user-1", nil
 			}
 			return "", domain.ErrNotFound
 		})
 		for range 3 {
-			if id, err := c.UserID(ctx, "good"); id != "user-1" || err != nil {
+			if id, err := c.UserID(ctx, good); id != "user-1" || err != nil {
 				t.Errorf("good key: %q, %v", id, err)
 			}
-			if id, err := c.UserID(ctx, "wrong"); id != "" || !errors.Is(err, domain.ErrNotFound) {
+			if id, err := c.UserID(ctx, wrong); id != "" || !errors.Is(err, domain.ErrNotFound) {
 				t.Errorf("wrong key: %q, %v", id, err)
 			}
+		}
+		if _, err := c.UserID(ctx, "not a key"); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("not a key: %v", err)
 		}
 		if loads != 2 {
 			t.Errorf("%d loads, want 2: wrong keys must be remembered too", loads)
 		}
-		if good, wrong := ttl("apikey:good"), ttl("apikey:wrong"); good <= 50*time.Second || good > time.Minute || wrong <= 20*time.Second || wrong > 30*time.Second {
+		if good, wrong := ttl(keyKey(auth.Hash(good))), ttl(keyKey(auth.Hash(wrong))); good <= 50*time.Second || good > time.Minute || wrong <= 20*time.Second || wrong > 30*time.Second {
 			t.Errorf("ttl good %v, wrong %v; want 60 s and 30 s", good, wrong)
 		}
 	})

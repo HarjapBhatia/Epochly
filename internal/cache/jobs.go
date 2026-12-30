@@ -81,6 +81,12 @@ func (r *JobRepo) SetStatus(ctx context.Context, userID, id string, status domai
 	return saved, err
 }
 
+func (r *JobRepo) RotateSecret(ctx context.Context, userID, id string) (*domain.Job, error) {
+	saved, err := r.JobRepo.RotateSecret(ctx, userID, id)
+	r.clear(ctx, id, err)
+	return saved, err
+}
+
 func (r *JobRepo) clear(ctx context.Context, jobID string, saveErr error) {
 	if saveErr != nil {
 		return

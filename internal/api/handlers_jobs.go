@@ -59,6 +59,8 @@ type jobResponse struct {
 	NextRunAt *time.Time `json:"next_run_at"` // null when nothing is planned
 	Version   int        `json:"version"`
 	CreatedAt time.Time  `json:"created_at"`
+
+	SigningSecret string `json:"signing_secret,omitempty"` // only when it is new, see replyWithSecret
 }
 
 func (s *server) createJob(w http.ResponseWriter, r *http.Request) {
@@ -75,12 +77,15 @@ func (s *server) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job, err := domain.NewJob(userID(r), req.toInput(), s.clock)
+	if err == nil {
+		err = s.checkURL(job.Target.URL)
+	}
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
 	saved, err := s.jobs.Create(r.Context(), job)
-	s.reply(w, r, http.StatusCreated, saved, err)
+	s.replyWithSecret(w, r, http.StatusCreated, saved, err)
 }
 
 func (s *server) listJobs(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +151,10 @@ func (s *server) editJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, domain.ErrVersionConflict)
 		return
 	}
-	if err := job.Edit(req.toInput(), s.clock); err != nil {
+	if err = job.Edit(req.toInput(), s.clock); err == nil {
+		err = s.checkURL(job.Target.URL)
+	}
+	if err != nil {
 		fail(w, r, err)
 		return
 	}
@@ -199,6 +207,17 @@ func (s *server) resumeJob(w http.ResponseWriter, r *http.Request) {
 	s.reply(w, r, http.StatusOK, job, err)
 }
 
+// rotateSecret is for a secret that was lost or leaked.
+func (s *server) rotateSecret(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	job, err := s.jobs.RotateSecret(r.Context(), userID(r), id)
+	s.replyWithSecret(w, r, http.StatusOK, job, err)
+}
+
 func (s *server) runNow(w http.ResponseWriter, r *http.Request) {
 	job, err := s.load(r)
 	if err != nil {
@@ -233,6 +252,16 @@ func (s *server) reply(w http.ResponseWriter, r *http.Request, status int, job *
 		return
 	}
 	writeJSON(w, status, toResponse(job))
+}
+
+func (s *server) replyWithSecret(w http.ResponseWriter, r *http.Request, status int, job *domain.Job, err error) {
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	out := toResponse(job)
+	out.SigningSecret = job.SigningSecret
+	writeJSON(w, status, out)
 }
 
 func pageSize(r *http.Request) (int, error) {

@@ -37,7 +37,7 @@ type Job struct {
 	RetryMaxMs       int64
 	OverlapPolicy    string
 	MissedPolicy     string
-	SigningSecret    pgtype.Text
+	SigningSecret    string
 	Status           string
 	NextRunAt        *time.Time
 	Version          int32

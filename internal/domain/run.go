@@ -41,6 +41,8 @@ type CallSettings struct {
 	Target  HTTPTarget
 	Retry   RetryPolicy
 	Overlap OverlapPolicy
+
+	SigningSecret string
 }
 
 // Task is one started attempt of a run, with everything a worker needs.

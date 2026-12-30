@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -11,25 +11,28 @@ import (
 	"strconv"
 	"strings"
 
+	"epochly/internal/domain"
 	"epochly/internal/ratelimit"
 )
 
-// the user seeded by the first migration; stage 14 looks up the key's real owner
-const devUserID = "00000000-0000-0000-0000-000000000001"
-
 type userIDKey struct{}
 
-func requireKey(apiKey string, next http.Handler) http.Handler {
-	want := sha256.Sum256([]byte(apiKey))
+func (s *server) requireKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		got := sha256.Sum256([]byte(key))
-		// constant time: a normal == would leak how much of the key was right
-		if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		var user string
+		err := domain.ErrNotFound
+		if key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			user, err = s.keys.UserID(r.Context(), key)
+		}
+		if errors.Is(err, domain.ErrNotFound) {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid API key")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey{}, devUserID)))
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey{}, user)))
 	})
 }
 
@@ -45,7 +48,7 @@ type RateLimiter interface {
 // limitRequests runs after requireKey, so every key here is a valid one.
 func limitRequests(limiter RateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// hashed, because a key must never be stored; stage 14 can use the key's id
+		// hashed, because a key must never be stored
 		key := fmt.Sprintf("api:%x", sha256.Sum256([]byte(r.Header.Get("Authorization"))))
 		d, err := limiter.Take(r.Context(), key, requestBurst, requestsPerMinute/60.0)
 		if err != nil {

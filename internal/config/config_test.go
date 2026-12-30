@@ -4,6 +4,7 @@ import "testing"
 
 func TestLoad(t *testing.T) {
 	t.Setenv("HTTP_ADDR", "")
+	t.Setenv("ALLOWED_INTERNAL_TARGETS", "")
 	t.Setenv("DATABASE_URL", "postgres://example")
 
 	cfg, err := Load()
@@ -12,6 +13,9 @@ func TestLoad(t *testing.T) {
 	}
 	if cfg.HTTPAddr != ":8080" {
 		t.Errorf("HTTPAddr = %q, want the default :8080", cfg.HTTPAddr)
+	}
+	if len(cfg.AllowedInternalTargets) != 0 {
+		t.Errorf("AllowedInternalTargets = %q, must be empty by default", cfg.AllowedInternalTargets)
 	}
 	if cfg.DatabaseURL != "postgres://example" {
 		t.Errorf("DatabaseURL = %q", cfg.DatabaseURL)

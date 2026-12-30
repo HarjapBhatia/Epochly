@@ -51,7 +51,7 @@ func TestHistoryEndpoints(t *testing.T) {
 			req := httptest.NewRequest("GET", tc.path, nil)
 			req.Header.Set("Authorization", "Bearer "+testKey)
 			rec := httptest.NewRecorder()
-			NewHandler(&fakeRepo{}, &fakeRepo{}, f, &fakeLimiter{}, clock.RealClock{}, testKey).ServeHTTP(rec, req)
+			NewHandler(&fakeRepo{}, &fakeRepo{}, f, &fakeKeys{}, &fakeLimiter{}, anyURL, clock.RealClock{}).ServeHTTP(rec, req)
 
 			body := rec.Body.String()
 			if rec.Code != tc.wantStatus || !strings.Contains(body, tc.wantBody) || strings.Contains(body, "secret") {

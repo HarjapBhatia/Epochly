@@ -28,7 +28,7 @@ type fakeRepo struct {
 }
 
 func (f *fakeRepo) Create(_ context.Context, j *domain.Job) (*domain.Job, error) {
-	j.ID, f.job = jobID, j
+	j.ID, j.SigningSecret, f.job = jobID, "secret-1", j
 	return j, f.err
 }
 
@@ -65,6 +65,15 @@ func (f *fakeRepo) SetStatus(ctx context.Context, userID, id string, s domain.Jo
 	return f.Update(ctx, j)
 }
 
+func (f *fakeRepo) RotateSecret(ctx context.Context, userID, id string) (*domain.Job, error) {
+	j, err := f.Get(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	j.SigningSecret = "secret-2"
+	return f.Update(ctx, j)
+}
+
 func (f *fakeRepo) CreateNow(context.Context, string, string) (*domain.Run, error) {
 	if f.job.Status != domain.JobActive {
 		return nil, domain.ErrJobNotActive
@@ -82,7 +91,7 @@ type testAPI struct {
 func newTestAPI(t *testing.T) *testAPI {
 	repo := &fakeRepo{}
 	c := clock.NewFakeClock(time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)) // 08:30 IST
-	return &testAPI{t, repo, c, NewHandler(repo, repo, &fakeHistory{}, &fakeLimiter{}, c, testKey)}
+	return &testAPI{t, repo, c, NewHandler(repo, repo, &fakeHistory{}, &fakeKeys{}, &fakeLimiter{}, anyURL, c)}
 }
 
 // call sends a request, checks the status, and returns the decoded JSON answer

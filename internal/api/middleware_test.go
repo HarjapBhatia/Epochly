@@ -46,7 +46,7 @@ func TestRequestLimit(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+tc.key)
 			rec := httptest.NewRecorder()
 			repo := &fakeRepo{}
-			NewHandler(repo, repo, &fakeHistory{}, &tc.limiter, clock.RealClock{}, testKey).ServeHTTP(rec, req)
+			NewHandler(repo, repo, &fakeHistory{}, &fakeKeys{}, &tc.limiter, anyURL, clock.RealClock{}).ServeHTTP(rec, req)
 			if rec.Code != tc.want || rec.Header().Get("RateLimit-Remaining") != tc.wantRemaining || rec.Header().Get("Retry-After") != tc.wantRetry {
 				t.Errorf("got %d %v: %s", rec.Code, rec.Header(), rec.Body)
 			}

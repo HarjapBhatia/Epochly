@@ -57,7 +57,7 @@ type Limits interface {
 }
 
 type Caller interface {
-	Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget) executor.Result
+	Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget, secret string) executor.Result
 }
 
 type Worker struct {

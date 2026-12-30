@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 	"uuid"
 
@@ -15,9 +16,12 @@ import (
 	"epochly/internal/store/postgres/db"
 )
 
+var errNoReplica = errors.New("no replica to read from")
+
 // JobRepo saves and loads jobs. It is the only code that knows both domain.Job and db.Job.
 type JobRepo struct {
-	q *db.Queries
+	q      *db.Queries
+	router *Router // nil: only the primary is used
 }
 
 func NewJobRepo(conn db.DBTX) *JobRepo {
@@ -57,6 +61,7 @@ func (r *JobRepo) Create(ctx context.Context, j *domain.Job) (*domain.Job, error
 	if err != nil {
 		return nil, fmt.Errorf("create job: %w", err)
 	}
+	r.router.wrote(ctx, j.UserID)
 	return toDomain(row)
 }
 
@@ -71,12 +76,27 @@ func (r *JobRepo) Get(ctx context.Context, userID, id string) (*domain.Job, erro
 	return toDomain(row)
 }
 
+// WithReplica makes lists come from the replica when it is fresh enough.
+func (r *JobRepo) WithReplica(router *Router) *JobRepo {
+	return &JobRepo{q: r.q, router: router}
+}
+
 // List returns up to limit jobs with an id after afterID; use "" for the first page.
 func (r *JobRepo) List(ctx context.Context, userID, afterID string, limit int) ([]*domain.Job, error) {
 	if afterID == "" {
 		afterID = uuid.Nil().String()
 	}
-	rows, err := r.q.ListJobs(ctx, db.ListJobsParams{UserID: userID, AfterID: afterID, PageSize: int32(limit)})
+	params := db.ListJobsParams{UserID: userID, AfterID: afterID, PageSize: int32(limit)}
+	var rows []db.Job
+	err := errNoReplica
+	if r.router.useReplica(ctx, userID) {
+		if rows, err = db.New(r.router.replica).ListJobs(ctx, params); err != nil {
+			slog.Warn("replica failed, using the primary", "error", err)
+		}
+	}
+	if err != nil {
+		rows, err = r.q.ListJobs(ctx, params)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
 	}
@@ -132,6 +152,7 @@ func (r *JobRepo) Update(ctx context.Context, j *domain.Job) (*domain.Job, error
 	if err != nil {
 		return nil, fmt.Errorf("update job: %w", err)
 	}
+	r.router.wrote(ctx, j.UserID)
 	return toDomain(row)
 }
 
@@ -149,6 +170,20 @@ func (r *JobRepo) SetStatus(ctx context.Context, userID, id string, status domai
 	if err != nil {
 		return nil, fmt.Errorf("set job status: %w", err)
 	}
+	r.router.wrote(ctx, userID)
+	return toDomain(row)
+}
+
+// RotateSecret gives a job a new signing secret. The old one stops working at once.
+func (r *JobRepo) RotateSecret(ctx context.Context, userID, id string) (*domain.Job, error) {
+	row, err := r.q.RotateSecret(ctx, db.RotateSecretParams{ID: id, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("rotate secret: %w", err)
+	}
+	r.router.wrote(ctx, userID)
 	return toDomain(row)
 }
 
@@ -181,6 +216,8 @@ func (r *JobRepo) CallSettings(ctx context.Context, jobID string) (domain.CallSe
 			MaxDelay:    time.Duration(row.RetryMaxMs) * time.Millisecond,
 		},
 		Overlap: domain.OverlapPolicy(row.OverlapPolicy),
+
+		SigningSecret: row.SigningSecret,
 	}, nil
 }
 
@@ -229,6 +266,8 @@ func toDomain(row db.Job) (*domain.Job, error) {
 		NextRunAt: next,
 		Version:   int(row.Version),
 		CreatedAt: row.CreatedAt.UTC(),
+
+		SigningSecret: row.SigningSecret,
 	}, nil
 }
 

@@ -72,7 +72,12 @@ UPDATE jobs SET
 WHERE jobs.id = @id AND jobs.user_id = @user_id AND jobs.status <> 'deleted'
 RETURNING *;
 
+-- name: RotateSecret :one
+UPDATE jobs SET signing_secret = DEFAULT, version = version + 1, updated_at = now()
+WHERE id = @id AND user_id = @user_id AND status <> 'deleted'
+RETURNING *;
+
 -- name: GetCallSettings :one
-SELECT user_id, version, target_method, target_url, target_headers, target_body, timeout_ms,
+SELECT user_id, version, signing_secret, target_method, target_url, target_headers, target_body, timeout_ms,
     retry_max_attempts, retry_base_ms, retry_max_ms, overlap_policy
 FROM jobs WHERE id = @id;

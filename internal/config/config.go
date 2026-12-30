@@ -5,16 +5,18 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
-	HTTPAddr          string
-	DatabaseURL       string
-	ValkeyAddr        string
-	MongoURI          string
-	DevAPIKey         string // temporary login until real API keys (stage 14)
-	WorkerConcurrency int    // calls one worker makes at the same time
-	RunsPerHour       int    // per user, more wait for the next hour
+	HTTPAddr               string
+	DatabaseURL            string
+	ValkeyAddr             string
+	MongoURI               string
+	ReplicaURL             string   // optional: a read-only copy of the database, for lists
+	AllowedInternalTargets []string // "host:port" of servers that jobs may call although they are not public; for development only
+	WorkerConcurrency      int      // calls one worker makes at the same time
+	RunsPerHour            int      // per user, more wait for the next hour
 }
 
 // Load reads settings from environment variables.
@@ -24,7 +26,7 @@ func Load() (Config, error) {
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		ValkeyAddr:  os.Getenv("VALKEY_ADDR"),
 		MongoURI:    os.Getenv("MONGO_URI"),
-		DevAPIKey:   os.Getenv("DEV_API_KEY"),
+		ReplicaURL:  os.Getenv("DATABASE_REPLICA_URL"),
 	}
 
 	if cfg.HTTPAddr == "" {
@@ -32,6 +34,11 @@ func Load() (Config, error) {
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
+	}
+	for addr := range strings.SplitSeq(os.Getenv("ALLOWED_INTERNAL_TARGETS"), ",") {
+		if addr = strings.TrimSpace(addr); addr != "" {
+			cfg.AllowedInternalTargets = append(cfg.AllowedInternalTargets, addr)
+		}
 	}
 	var err error
 	if cfg.WorkerConcurrency, err = positive("WORKER_CONCURRENCY", 50); err != nil {

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata" // zone names must work in an image without zone files
@@ -19,6 +21,7 @@ import (
 	"epochly/internal/cache"
 	"epochly/internal/clock"
 	"epochly/internal/config"
+	"epochly/internal/executor"
 	"epochly/internal/history"
 	"epochly/internal/queue"
 	"epochly/internal/ratelimit"
@@ -36,9 +39,6 @@ func run() error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
-	}
-	if cfg.DevAPIKey == "" {
-		return errors.New("DEV_API_KEY is required")
 	}
 	if cfg.ValkeyAddr == "" {
 		return errors.New("VALKEY_ADDR is required")
@@ -59,12 +59,28 @@ func run() error {
 		return fmt.Errorf("database ping: %w", err)
 	}
 
+	if len(os.Args) > 1 {
+		return command(ctx, postgres.NewKeyRepo(pool), os.Args[1:])
+	}
+
 	client, err := queue.Connect(cfg.ValkeyAddr)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	jobs := cache.NewJobRepo(postgres.NewJobRepo(pool), client)
+	repo := postgres.NewJobRepo(pool)
+	var router *postgres.Router
+	if cfg.ReplicaURL != "" {
+		replica, err := pgxpool.New(ctx, cfg.ReplicaURL) // does not connect yet: the API works without it
+		if err != nil {
+			return fmt.Errorf("replica config: %w", err)
+		}
+		defer replica.Close()
+		router = postgres.NewRouter(replica, client)
+		repo = repo.WithReplica(router)
+	}
+	jobs := cache.NewJobRepo(repo, client)
+	keys := cache.NewKeyRepo(postgres.NewKeyRepo(pool), client)
 	attempts, err := history.New(cfg.MongoURI)
 	if err != nil {
 		return err
@@ -73,7 +89,8 @@ func run() error {
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
-		Handler: api.NewHandler(jobs, postgres.NewRunRepo(pool), attempts, ratelimit.New(client), clock.RealClock{}, cfg.DevAPIKey,
+		Handler: api.NewHandler(jobs, postgres.NewRunRepo(pool), attempts, keys, ratelimit.New(client),
+			executor.NewGuard(cfg.AllowedInternalTargets).CheckURL, clock.RealClock{},
 			api.Check{Name: "postgres", Ping: pool.Ping},
 			api.Check{Name: "valkey", Ping: func(ctx context.Context) error {
 				return client.Do(ctx, client.B().Ping().Build()).Error()
@@ -98,5 +115,36 @@ func run() error {
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	})
+	group.Go(func() error {
+		keys.LogStats(ctx)
+		return nil
+	})
+	if router != nil {
+		group.Go(func() error {
+			router.Watch(ctx)
+			return nil
+		})
+	}
 	return group.Wait()
+}
+
+// command handles "api create-key EMAIL". It is how a user gets their first key; with that one they can make more.
+func command(ctx context.Context, keys *postgres.KeyRepo, args []string) error {
+	if len(args) != 2 || args[0] != "create-key" {
+		return errors.New("usage: api [create-key EMAIL]")
+	}
+	email, err := mail.ParseAddress(args[1])
+	if err != nil {
+		return fmt.Errorf("email: %w", err)
+	}
+	userID, err := keys.SaveUser(ctx, strings.ToLower(email.Address))
+	if err != nil {
+		return err
+	}
+	_, key, err := keys.Create(ctx, userID)
+	if err != nil {
+		return err
+	}
+	fmt.Println(key)
+	return nil
 }

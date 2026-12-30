@@ -5,10 +5,12 @@ x-app: &app
   environment:
     # inside the network, services find each other by name
     # pool_max_conns: by default it depends on the number of CPUs, and Postgres allows 100 connections in total
-    DATABASE_URL: postgres://epochly:epochly@postgres:5432/epochly?sslmode=disable&pool_max_conns=10
+    # DB_HOST: changed during a failover, see docs/runbooks/failover.md
+    DATABASE_URL: postgres://epochly:epochly@${DB_HOST:-postgres}:5432/epochly?sslmode=disable&pool_max_conns=10
+    DATABASE_REPLICA_URL: postgres://epochly:epochly@postgres-replica:5432/epochly?sslmode=disable&pool_max_conns=10
     VALKEY_ADDR: valkey:6379
     MONGO_URI: mongodb://mongo1:27017,mongo2:27017,mongo3:27017/?replicaSet=rs0
-    DEV_API_KEY: ${DEV_API_KEY:?copy .env.example to .env first}
+    ALLOWED_INTERNAL_TARGETS: ${ALLOWED_INTERNAL_TARGETS:-}
     WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-50}
     RUNS_PER_HOUR: ${RUNS_PER_HOUR:-1000}
   depends_on:
@@ -26,12 +28,38 @@ services:
       POSTGRES_USER: epochly
       POSTGRES_PASSWORD: epochly
       POSTGRES_DB: epochly
+      REPLICATION_PASSWORD: replicator
+    # keeps recent changes, so a replica that was off for a while can catch up
+    command: postgres -c wal_keep_size=256MB
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/init-primary.sh:/docker-entrypoint-initdb.d/init-primary.sh:ro
     healthcheck:
       # -h: during first-time setup Postgres only listens on a local socket, so this waits for the real start
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U epochly"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 120s
+
+  # a read-only copy, ready to take over
+  postgres-replica:
+    image: postgres:17
+    entrypoint: ["bash", "/replica-entrypoint.sh"]
+    environment:
+      PRIMARY_HOST: postgres
+      REPLICATION_PASSWORD: replicator
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - replicadata:/var/lib/postgresql/data
+      - ./deploy/postgres/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U epochly"]
       interval: 5s
       timeout: 3s
@@ -103,6 +131,8 @@ services:
     build: .
     image: epochly
     command: ["/app/target"]
+    environment:
+      DATABASE_URL: postgres://epochly:epochly@${DB_HOST:-postgres}:5432/epochly?sslmode=disable
 
   nginx:
     image: nginx:1.30.9-alpine
@@ -117,6 +147,7 @@ services:
 
 volumes:
   pgdata:
+  replicadata:
   valkeydata:
   mongo1data:
   mongo2data:

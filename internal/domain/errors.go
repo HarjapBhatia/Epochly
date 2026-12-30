@@ -40,6 +40,7 @@ var (
 var (
 	ErrInvalidName        = errors.New("invalid job name")
 	ErrInvalidURL         = errors.New("invalid target url")
+	ErrInternalAddress    = errors.New("must be an address on the public internet")
 	ErrInvalidMethod      = errors.New("invalid http method")
 	ErrInvalidTimeout     = errors.New("invalid timeout")
 	ErrBodyTooLarge       = errors.New("request body too large")

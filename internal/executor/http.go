@@ -41,7 +41,7 @@ type Result struct {
 	// details for the history only
 	Headers   http.Header
 	Body      []byte // the first 64 KB
-	ErrorKind string // timeout, dns, refused or tls; empty for anything else
+	ErrorKind string // timeout, dns, refused, tls or blocked; empty for anything else
 }
 
 // HTTP is safe for many goroutines; share one so connections are reused.
@@ -49,10 +49,10 @@ type HTTP struct {
 	client *http.Client
 }
 
-func NewHTTP() *HTTP {
+func NewHTTP(guard *Guard) *HTTP {
 	return &HTTP{client: &http.Client{
 		Transport: &http.Transport{
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			DialContext:         guard.DialContext,
 			TLSHandshakeTimeout: 5 * time.Second,
 			MaxIdleConns:        100,
 			IdleConnTimeout:     90 * time.Second,
@@ -68,7 +68,7 @@ func NewHTTP() *HTTP {
 }
 
 // Call makes one attempt. The target's timeout covers everything: connecting, waiting and reading.
-func (h *HTTP) Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget) Result {
+func (h *HTTP) Call(ctx context.Context, run domain.Run, attempt int, target domain.HTTPTarget, secret string) Result {
 	ctx, cancel := context.WithTimeout(ctx, target.Timeout)
 	defer cancel()
 
@@ -87,6 +87,9 @@ func (h *HTTP) Call(ctx context.Context, run domain.Run, attempt int, target dom
 	// last, so a job can't pretend to be another run
 	req.Header.Set("Epochly-Run-Id", run.ID)
 	req.Header.Set("Epochly-Attempt", fmt.Sprint(attempt))
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set("Epochly-Timestamp", timestamp)
+	req.Header.Set("Epochly-Signature", Sign(secret, run.ID, timestamp, target.Body))
 	req.Header.Set("Epochly-Scheduled-For", run.ScheduledFor.Format(time.RFC3339Nano))
 
 	resp, err := h.client.Do(req)
@@ -134,6 +137,9 @@ func classify(status int) Outcome {
 func failure(err error, timeout time.Duration) Result {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return Result{Error: fmt.Sprintf("timed out after %v", timeout), ErrorKind: "timeout", Outcome: Temporary}
+	}
+	if errors.Is(err, errBlocked) {
+		return Result{Error: errBlocked.Error(), ErrorKind: "blocked", Outcome: Permanent}
 	}
 	// url.Error repeats the whole address, which may contain secrets
 	var urlErr *url.Error

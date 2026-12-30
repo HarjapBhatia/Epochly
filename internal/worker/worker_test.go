@@ -193,7 +193,7 @@ func (f *fake) Bury(_ context.Context, ids []string) error {
 	return nil
 }
 
-func (f *fake) Call(ctx context.Context, _ domain.Run, _ int, _ domain.HTTPTarget) executor.Result {
+func (f *fake) Call(ctx context.Context, _ domain.Run, _ int, _ domain.HTTPTarget, _ string) executor.Result {
 	f.mu.Lock()
 	f.calling++
 	f.mostCalling = max(f.mostCalling, f.calling)

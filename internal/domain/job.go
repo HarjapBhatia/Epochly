@@ -60,6 +60,7 @@ type Job struct {
 	NextRunAt     time.Time
 	Version       int
 	CreatedAt     time.Time
+	SigningSecret string // made by the database; shown to the user only when it is new
 }
 
 func NewJob(userID string, in JobInput, c clock.Clock) (*Job, error) {
